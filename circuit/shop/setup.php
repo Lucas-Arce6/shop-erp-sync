@@ -91,7 +91,6 @@ function set_up_shop()
     must(wp_update_custom_css_post('body p.woocommerce-store-notice { background: #1f4a3d; color: #fff; }'), 'el color del cartel');
     // Direcciones con nombre: sin esto, la API tampoco atiende en /wp-json/.
     $wp_rewrite->set_permalink_structure('/%postname%/');
-    flush_rewrite_rules();
     // La portada es la tienda, y se van los textos de ejemplo de WordPress.
     WC_Install::create_pages();
     update_option('show_on_front', 'page');
@@ -187,4 +186,7 @@ if (get_option(READY) !== 'yes') {
 }
 $added = add_products();
 add_hub_key();
+// Al ponerles nombre a las direcciones, WordPress olvida las páginas propias de WooCommerce (la de gracias
+// daba 404), y al elegir la portada guarda la lista así. Borrada acá, al final, la rehace completa solo.
+delete_option('rewrite_rules');
 echo "Tienda lista: $added productos nuevos.\n";

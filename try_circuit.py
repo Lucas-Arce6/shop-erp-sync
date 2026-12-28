@@ -96,7 +96,7 @@ class Circuit:
         return {name: self.odoo.call(name, "search_count", domain=[]) for name in models}
 
 
-# --- Las nueve pruebas ------------------------------------------------------------------------
+# --- Las diez pruebas ------------------------------------------------------------------------
 
 
 @part
@@ -176,6 +176,21 @@ def changed_in_the_shop(c: Circuit) -> None:
         expect(asked.facts["changed"] == ["address"], f"{asked}")
     else:
         raise AssertionError("dijo que estaba todo bien")
+
+
+@part
+def pages(c: Circuit) -> None:
+    """Después de comprar se abren las páginas del cliente: la de gracias y la de sus pedidos."""
+    order = c.buy({"FUR-701": 1})
+    own = {"Host": f"localhost:{os.environ['SHOP_PORT']}"}  # con otro nombre, la tienda redirige
+    for page, piece in (
+        (f"checkout/order-received/{order.id}/", "order-confirmation-status"),
+        ("my-account/orders/", "woocommerce-form-login"),
+    ):
+        answer = c.http.get(f"{shop_url()}/{page}", headers=own, timeout=30)
+        expect(answer.status_code == 200, f"/{page} contesta {answer.status_code}")
+        # El 200 solo no alcanza: mal configurada, la tienda contesta la portada a cualquier dirección.
+        expect(piece in answer.text, f"/{page} muestra otra página")
 
 
 @part

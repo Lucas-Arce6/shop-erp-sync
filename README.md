@@ -52,13 +52,14 @@ attempt finds it.
 ### What was tested for real
 
 [`try_circuit.py`](try_circuit.py) builds a second shop and a second warehouse, buys, and looks at what is left on
-each side. All nine pass:
+each side. All ten pass:
 
 | What happens | What is left |
 |---|---|
 | Somebody called Íñigo Núñez D'Angelo buys two products with cents in the price, and leaves a note | Same lines, address, note and total, and the free stock goes down by what was sold |
 | The same order is carried again, and then six times at once | One order, one customer, one delivery |
 | The street is corrected in the shop after the order was loaded | The hub does not say that all is well: a person has to look at it |
+| Somebody has just bought something | The thank-you page and the page with their orders open |
 | The same customer writes the email in capitals | The same customer. One who was already in Odoo keeps their data untouched |
 | A product exists only in the shop | A person has to look at it, and nothing is created in Odoo |
 | The counter sells the last units first | The web order is confirmed, with a warning about what is short |
