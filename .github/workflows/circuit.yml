@@ -1,0 +1,38 @@
+name: circuit
+
+# La tienda y el depósito de verdad, armados de cero: compra, cruza, repite y apaga Odoo. Baja más de
+# un giga, así que corre solo cuando un pull request toca algo del circuito, o a mano.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "circuit/**"
+      - "hub/**"
+      - "odoo_addon/**"
+      - "compose.yaml"
+      - "make_keys.py"
+      - "start.py"
+      - "buy.py"
+      - "cross_order.py"
+      - "try_circuit.py"
+      - ".github/workflows/circuit.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  circuit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - run: python make_keys.py
+      - run: python -u try_circuit.py --keep
+      - if: failure()
+        run: docker compose -p shop-erp-sync-try logs --tail 60

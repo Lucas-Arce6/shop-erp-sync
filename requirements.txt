@@ -1,0 +1,6 @@
+# Versiones fijas: las mismas con las que se probó todo (Python 3.13).
+httpx==0.29.0
+
+# Para desarrollar: tests y formato.
+pytest==9.2.0
+ruff==0.17.6

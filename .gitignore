@@ -1,0 +1,11 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Las claves del circuito. El ejemplo, vacío, sí va
+.env
+!.env.example
+keys/

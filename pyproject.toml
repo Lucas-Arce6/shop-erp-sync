@@ -1,0 +1,16 @@
+[project]
+name = "shop-erp-sync"
+version = "0.1.0"
+description = "Keeps an online shop (WooCommerce) and a warehouse (Odoo) in agreement, even when one of them is down."
+requires-python = ">=3.13"
+
+[tool.ruff]
+line-length = 100
+builtins = ["env"]  # lo que Odoo les da hecho a los archivos de circuit/odoo/
+
+[tool.ruff.lint.per-file-ignores]
+"**/shop_link/**/__init__.py" = ["F401"]  # así carga Odoo sus agregados: importar alcanza
+"**/__manifest__.py" = ["B018"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
