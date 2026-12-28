@@ -1,7 +1,9 @@
 """Los programas de alrededor: comprar en la tienda, encontrar cada sistema y prender el hub."""
 
 import json
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -67,6 +69,33 @@ def test_the_key_is_read_each_time(tmp_path):
         assert run_hub.warehouse_key(file) == key
 
 
+def test_when_the_key_expires(tmp_path):
+    file = tmp_path / "odoo.json"
+    assert run_hub.key_expires(file) is None
+    for text, expected in (("{}", None), ('{"expires": "2027-03-28"}', date(2027, 3, 28))):
+        file.write_text(text, "utf-8")
+        assert run_hub.key_expires(file) == expected
+
+
+def test_it_waits_for_the_notebook():
+    """Prendieron la compu y la base todavía no anda: espera, y la alarma cuenta el tiempo."""
+    turns, failed, slept = (
+        [ConnectionError("sin base"), ConnectionError("sin base"), "cuaderno"],
+        [],
+        [],
+    )
+
+    def start():
+        turn = turns.pop(0)
+        if isinstance(turn, Exception):
+            raise turn
+        return turn
+
+    alarm = SimpleNamespace(failed=failed.append)
+    assert run_hub.insist(start, alarm, slept.append) == "cuaderno"
+    assert len(failed) == 2 and slept == [run_hub.AFTER_ERROR] * 2
+
+
 class Broken:
     """Un trabajador con el que falla todo: la base caída, un error nuestro, y después nada."""
 
@@ -92,8 +121,14 @@ def test_nothing_stops_the_worker():
         if not worker.turns:
             raise KeyboardInterrupt
 
+    called = []
+    mailer = SimpleNamespace(step=lambda: called.append("mails"))
+    alarm = SimpleNamespace(
+        failed=lambda error: called.append(type(error).__name__), fine=lambda: called.append("bien")
+    )
     with pytest.raises(KeyboardInterrupt):
-        run_hub.keep_working(worker, sleep)
+        run_hub.keep_working(worker, mailer, alarm, sleep)
+    assert called == ["ConnectionError", "KeyError", "bien", "mails", "bien", "mails"]
     assert worker.started_over == 2  # no se sabe qué se perdió: repasa
     assert slept == [
         run_hub.AFTER_ERROR,

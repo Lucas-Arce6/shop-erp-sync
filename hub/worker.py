@@ -1,4 +1,6 @@
-"""El que trabaja: toma un pedido del cuaderno, mira cómo está en la tienda y deja a Odoo igual.
+"""El que trabaja: toma un pedido del cuaderno, mira cómo está de los dos lados y los deja iguales.
+
+Lo que se compra o se cancela en la tienda va a Odoo, y lo que sale del depósito se completa en la tienda.
 
 Cuando algo falla, lo primero es saber de quién es el problema. Se le hace una consulta simple al mismo
 sistema: si tampoco anda, está caído, y se espera a que vuelva sin gastarle un intento a nadie. Si anda,
@@ -7,11 +9,16 @@ el problema es de ese pedido: se prueba de nuevo más tarde, o lo mira una perso
 
 import hashlib
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
+from hub.check import check, due
 from hub.errors import Refused, Trouble
-from hub.notebook import Job, Notebook, Visit
+from hub.mirror import mirror
+from hub.notebook import IN_THE_WAREHOUSE, Job, Notebook, Visit
 from hub.odoo import OdooClient
 from hub.orders import NeedsPerson, cancel, carry, look_for_sale, ready
 from hub.shop import ShopClient, ShopOrder
@@ -44,6 +51,11 @@ class Config:
     margin: float = 600  # cuánto antes del último repaso empieza el siguiente
     first_days: float = 30  # hasta dónde mira para atrás el primero
     probe: float = 15  # cada cuánto se prueba un sistema caído
+    look: float = 15  # cada cuánto se miran los dos lados, para publicar el stock
+    check_hour: int = 3  # a qué hora se hace el control de la noche
+    zone: str = "America/Argentina/Buenos_Aires"
+    tell_after: float = 300  # cuánto tiene que durar un corte para avisar por mail
+    gather: float = 60  # cuánto se espera para juntar en un mail lo que necesita una persona
     waits: tuple[float, ...] = (
         10,
         60,
@@ -80,17 +92,26 @@ def visit(job: Job, shop: ShopClient, odoo: OdooClient) -> Visit:
         return Visit("by_hand", reason="changed_after_closing")
     try:
         if order and ready(order):
-            return load(order, odoo)
+            return load(job, order, shop, odoo)
         return let_go(job, status, now, odoo)
     except NeedsPerson as problem:
+        state = IN_ODOO.get(problem.reason) or so_far(job)
         return Visit(
-            IN_ODOO.get(problem.reason) or so_far(job), None, problem.reason, problem.facts
+            in_the_warehouse(job) if state == "loaded" else state,
+            None,
+            problem.reason,
+            problem.facts,
         )
 
 
 def so_far(job: Job) -> str:
     """El estado de un pedido que no se pudo resolver: si ya estaba en Odoo, sigue estando."""
-    return job.state if job.state in ("loaded", "cancelled") else "new"
+    return job.state if job.state in IN_THE_WAREHOUSE else "new"
+
+
+def in_the_warehouse(job: Job) -> str:
+    """El de uno que está en Odoo. Lo que ya salió, salió: aunque después lo devuelvan."""
+    return "shipped" if job.state == "shipped" else "loaded"
 
 
 def read(order_id: int, shop: ShopClient) -> ShopOrder | None:
@@ -104,13 +125,25 @@ def read(order_id: int, shop: ShopClient) -> ShopOrder | None:
         return None
 
 
-def load(order: ShopOrder, odoo: OdooClient) -> Visit:
+def load(job: Job, order: ShopOrder, shop: ShopClient, odoo: OdooClient) -> Visit:
+    """Uno que está pagado: tiene que estar en Odoo y, si ya salió, completado en la tienda."""
     crossed = carry(order, odoo)
     sale = (crossed.order_id, crossed.name)
-    if not crossed.short:
-        return Visit("loaded", sale)
+    if crossed.sent == "all":
+        # Se mira otra vez justo antes: si lo cancelaron recién, ese cambio no se puede pisar.
+        if order.status != "completed" and shop.order(order.id).status == order.status:
+            shop.complete(order.id)
+        return Visit("shipped", sale)
+    if job.state == "shipped":
+        return Visit("shipped", sale)
     facts = {"order": crossed.name, "codes": list(crossed.short)}
-    return Visit("loaded", sale, reason="short_of_stock", facts=facts)
+    if crossed.sent == "stopped":
+        return Visit("loaded", sale, reason="delivery_cancelled", facts={"order": crossed.name})
+    if crossed.sent == "short":
+        return Visit("loaded", sale, reason="shipped_short", facts=facts)
+    if crossed.short:
+        return Visit("loaded", sale, reason="short_of_stock", facts=facts)
+    return Visit("loaded", sale)
 
 
 def redone(job: Job, now: str) -> bool:
@@ -139,14 +172,14 @@ def let_go(job: Job, status: str, now: str, odoo: OdooClient) -> Visit:
         cancel(job.order_id, odoo)
         asks = sale["state"] == "cancel" and redone(job, now)
         return Visit("cancelled", found, reason="changed_after_closing" if asks else None)
-    facts = {"order": sale["name"]}
+    state, facts = in_the_warehouse(job), {"order": sale["name"]}
     if status == "refunded":
-        return Visit("loaded", found, reason="refunded", facts=facts)
+        return Visit(state, found, reason="refunded", facts=facts)
     if status == GONE:
-        return Visit("loaded", found, reason="gone_from_shop", facts=facts)
+        return Visit(state, found, reason="gone_from_shop", facts=facts)
     if status not in UNPAID:
-        return Visit("loaded", found, reason="unknown_status", facts={"status": status})
-    return Visit("loaded", found, reason="unpaid_after_loading", facts=facts | {"status": status})
+        return Visit(state, found, reason="unknown_status", facts={"status": status})
+    return Visit(state, found, reason="unpaid_after_loading", facts=facts | {"status": status})
 
 
 # --- El que trabaja ---------------------------------------------------------------------------
@@ -159,11 +192,14 @@ class Worker:
         self._systems = {"shop": shop, "warehouse": odoo}
         self._beat: datetime | None = None
         self._probed: dict[str, datetime] = {}
+        self._zone = ZoneInfo(config.zone)
         self.start_over()
 
     def start_over(self) -> None:
-        """Como recién prendido: lo próximo es repasar. No se sabe qué se perdió en el medio."""
+        """Como recién prendido: lo próximo es repasar y mirar. No se sabe qué se perdió en el medio."""
         self._swept: datetime | None = None
+        self._looked: datetime | None = None
+        self._checked: datetime | None = None
 
     def step(self) -> bool:
         """Una vuelta. Dice si había algo para hacer."""
@@ -173,9 +209,11 @@ class Worker:
         self._probe()
         if "shop" not in self.notebook.systems_down():
             self._sweep()
+        if not self.notebook.systems_down():
+            self._look()
         if self.notebook.systems_down():
             return False
-        return self._work()
+        return self._work() or self._check()
 
     def _passed(self, since: datetime, seconds: float) -> bool:
         return self.now() >= since + timedelta(seconds=seconds)
@@ -216,15 +254,55 @@ class Worker:
         if self._swept and not self._passed(self._swept, self.config.sweep):
             return
         self._swept = self.now()
-        try:
+        with self._without_stopping("sweep"):
             found = sweep(self.notebook, self._shop, self.config.first_days, self.config.margin)
+            log.info("repaso de la tienda: %s sin aviso", found)
+
+    def _look(self) -> None:
+        """Mira los dos lados, si ya toca: el stock y los precios, y lo que se movió en Odoo."""
+        if self._looked and not self._passed(self._looked, self.config.look):
+            return
+        self._looked = self.now()
+        with self._without_stopping("mirror"):
+            if changed := mirror(self.notebook, self._shop, self._odoo):
+                log.info("productos al día: %s cambiados en la tienda", changed)
+
+    def _check(self) -> bool:
+        """El control, si ya toca o si lo pidieron. Dice si encontró algo para revisar.
+
+        Se hace con la fila vacía: lo que está por cargarse no es una diferencia. Si falla, se prueba de
+        nuevo en unos minutos.
+        """
+        wanted = self.notebook.check_wanted()
+        if self._checked and not self._passed(self._checked, self.config.sweep):
+            if not wanted or wanted <= self._checked:  # el que pidieron ya se probó, y falló
+                return False
+        elif not wanted and not due(
+            self.now(), self.notebook.last_check(), self.config.check_hour, self._zone
+        ):
+            return False
+        self._checked = self.now()
+        with self._without_stopping("check"):
+            found = check(self.notebook, self._shop, self._odoo)
+            log.info("control: %s", found)
+            return bool(found.again)
+        return False
+
+    @contextmanager
+    def _without_stopping(self, chore: str) -> Iterator[None]:
+        """Si falla, se anota y se sigue: que no frene a los pedidos que esperan. Si los sistemas andan y
+        esto falla siempre, no es un corte: queda anotado aparte, y a los minutos sale un mail."""
+        try:
+            yield
         except Trouble as trouble:
             if not self._is_down(trouble):
-                log.warning("no pude repasar la tienda: %s", trouble)
-        except Exception:  # un error nuestro: que no frene a los pedidos
-            log.exception("no pude repasar la tienda")
+                log.warning("%s: %s", chore, trouble)
+                self.notebook.down(chore, str(trouble)[:ERROR_LENGTH])
+        except Exception as error:  # un error nuestro
+            log.exception(chore)
+            self.notebook.down(chore, type(error).__name__)
         else:
-            log.info("repaso de la tienda: %s sin aviso", found)
+            self.notebook.up(chore)
 
     def _work(self) -> bool:
         """Trabaja el pedido que espera hace más."""

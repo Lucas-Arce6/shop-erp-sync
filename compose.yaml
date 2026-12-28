@@ -8,7 +8,7 @@
 # los pedidos, los productos y lo cargado; después `start.py` arma todo de nuevo.
 #
 # Se puede tener otro aparte sin tocar este archivo, con COMPOSE_PROJECT_NAME, SHOP_PORT,
-# WAREHOUSE_PORT y HUB_PORT.
+# WAREHOUSE_PORT, HUB_PORT y MAIL_PORT.
 name: shop-erp-sync
 
 services:
@@ -139,10 +139,21 @@ services:
       SHOP_API_SECRET: ${SHOP_API_SECRET}
       SHOP_PUBLIC_URL: http://localhost:${SHOP_PORT:-8080}
       SWEEP_SECONDS: ${SWEEP_SECONDS:-300}
+      TELL_AFTER_SECONDS: ${TELL_AFTER_SECONDS:-300}
     volumes:  # solo la clave de su circuito. Va la carpeta y no el archivo, porque start.py lo reemplaza
       - ./keys/${COMPOSE_PROJECT_NAME}:/keys:ro
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
-volumes: {db: {}, warehouse: {}, shop-db: {}, shop: {}}
+  mail:  # la casilla de prueba: guarda los mails del hub y los muestra. De acá no sale ninguno
+    image: axllent/mailpit:v1.35.1
+    restart: unless-stopped
+    command: ["--database", "/data/mail.db", "--disable-version-check", "--smtp-disable-rdns", "--allowed-hosts", "localhost,127.0.0.1"]
+    volumes: ["mail:/data"]
+    ports: ["127.0.0.1:${MAIL_PORT:-8025}:8025"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes: {db: {}, warehouse: {}, shop-db: {}, shop: {}, mail: {}}

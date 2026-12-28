@@ -13,6 +13,7 @@ import os
 import sys
 import time
 from collections.abc import Callable
+from datetime import date, datetime
 from pathlib import Path
 from typing import Never
 
@@ -21,7 +22,8 @@ import uvicorn
 
 from hub.app import create_app
 from hub.errors import NoAnswer
-from hub.notebook import Notebook
+from hub.mail import Mailer, Send, envelope, mailbox
+from hub.notebook import Notebook, clock
 from hub.odoo import OdooClient
 from hub.shop import ShopClient
 from hub.worker import Config, Worker
@@ -45,6 +47,14 @@ def warehouse_key(file: Path = KEY) -> str:
         raise NoAnswer("warehouse", "falta la clave de Odoo: la saca start.py") from None
 
 
+def key_expires(file: Path = KEY) -> date | None:
+    """Hasta cuándo sirve. `None` si no está: de eso avisa el corte."""
+    try:
+        return date.fromisoformat(json.loads(file.read_text("utf-8"))["expires"])
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def receive() -> None:
     app = create_app(open_notebook(), os.environ["SHOP_HOOK_SECRET"])
     # Adentro de la caja hay que escuchar en 0.0.0.0. Quién llega desde afuera lo decide compose.yaml.
@@ -56,11 +66,59 @@ def work() -> Never:
     key, secret = env["SHOP_API_KEY"], env["SHOP_API_SECRET"]
     shop = ShopClient("http://shop", env["SHOP_PUBLIC_URL"], key, secret, http)
     odoo = OdooClient("http://warehouse:8069", "odoo", warehouse_key, http)
-    config = Config(sweep=float(env.get("SWEEP_SECONDS") or Config.sweep))
-    keep_working(Worker(open_notebook(), shop, odoo, config))
+    config = Config(
+        sweep=float(env.get("SWEEP_SECONDS") or Config.sweep),
+        tell_after=float(env.get("TELL_AFTER_SECONDS") or Config.tell_after),
+    )
+    send = mailbox("mail", 1025, "hub@shop-erp-sync.test", "deposito@shop-erp-sync.test")
+    alarm = Alarm(send, config)
+    notebook = insist(open_notebook, alarm)
+    mailer = Mailer(notebook, send, config, key_expires)
+    keep_working(Worker(notebook, shop, odoo, config), mailer, alarm)
 
 
-def keep_working(worker: Worker, sleep: Callable[[float], None] = time.sleep) -> Never:
+class Alarm:
+    """El mail para cuando no hay cuaderno donde anotarlo. Uno solo, si las vueltas fallan hace rato."""
+
+    def __init__(self, send: Send, config: Config, now: Callable[[], datetime] = clock):
+        self._send, self._config, self._now = send, config, now
+        self.fine()
+
+    def fine(self) -> None:
+        self._since: datetime | None = None
+        self._told = False
+
+    def failed(self, error: Exception) -> None:
+        self._since = self._since or self._now()
+        lasted = (self._now() - self._since).total_seconds()
+        if self._told or lasted < self._config.tell_after:
+            return
+        since = self._since.isoformat()
+        facts = {"since": since, "detail": type(error).__name__}  # el texto puede traer datos
+        try:
+            self._send(envelope(f"no_notebook:{since}", "no_notebook", facts, self._config.zone))
+        except Exception as problem:  # noqa: BLE001 (se insiste en la próxima vuelta)
+            log.warning("tampoco sale el mail: %s: %.200s", type(problem).__name__, problem)
+        else:
+            self._told = True
+
+
+def insist(
+    start: Callable[[], Notebook], alarm: Alarm, sleep: Callable[[float], None] = time.sleep
+) -> Notebook:
+    """Abre el cuaderno. Si la base no anda, espera a que vuelva."""
+    while True:
+        try:
+            return start()
+        except Exception as error:  # noqa: BLE001
+            log.error("no pude abrir el cuaderno: %s: %.300s", type(error).__name__, error)
+            alarm.failed(error)
+            sleep(AFTER_ERROR)
+
+
+def keep_working(
+    worker: Worker, mailer: Mailer, alarm: Alarm, sleep: Callable[[float], None] = time.sleep
+) -> Never:
     """Vuelta tras vuelta, pase lo que pase. Si falla la base, no se pierde nada: lo que estaba a medias
     queda como antes, y se vuelve a empezar por el repaso."""
     while True:
@@ -69,8 +127,11 @@ def keep_working(worker: Worker, sleep: Callable[[float], None] = time.sleep) ->
         except Exception as error:  # noqa: BLE001 (que ninguna falla lo apague)
             log.error("se cortó la vuelta: %s: %.300s", type(error).__name__, error)
             worker.start_over()
+            alarm.failed(error)
             sleep(AFTER_ERROR)
         else:
+            alarm.fine()
+            mailer.step()
             if not busy:
                 sleep(IDLE)
 

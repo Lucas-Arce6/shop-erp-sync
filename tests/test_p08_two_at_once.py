@@ -11,8 +11,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine, text
 
-from hub.notebook import Notebook, Visit
+from hub.notebook import Base, Notebook, Visit
 
 URL = os.environ.get("P08_TEST_DB")
 pytestmark = pytest.mark.skipif(not URL, reason="hace falta P08_TEST_DB")
@@ -103,3 +104,48 @@ def test_a_killed_worker_frees_its_order(notebook):
                 return
         time.sleep(0.05)
     raise AssertionError("el pedido quedó tomado por un proceso que ya no está")
+
+
+def test_a_stage_2_notebook_keeps_everything(notebook, clock):
+    """El hub nuevo abre un cuaderno viejo: suma lo que falta, sin tocar lo que hay."""
+    engine = create_engine(URL)
+    Base.metadata.drop_all(engine)
+    with engine.begin() as connection:
+        connection.execute(text(Path(__file__).with_name("stage_2.sql").read_text("utf-8")))
+    engine.dispose()
+
+    with ThreadPoolExecutor(2) as pool:  # el hub y el que trabaja arrancan a la vez
+        opened = list(pool.map(lambda _: Notebook(URL, clock), range(2)))
+    board = opened[0].board()
+    assert [(row["order"], row["state"], row["sale"]) for row in board["orders"]] == [
+        (43, "new", None),
+        (42, "loaded", "S00007"),
+    ]
+    [case] = board["cases"]
+    assert (case["order"], case["product"], case["facts"]) == (43, None, {"codes": ["LAMP-X"]})
+    assert [row["order"] for row in board["waiting"]] == [43]
+    assert [(row["order"], row["what"]) for row in board["recent"]] == [(42, "loaded")]
+    # Y ya sabe hacer lo nuevo, con las mismas reglas que uno recién creado.
+    opened[1].product_problems({"SPK-001": ("no_price", {})}, night=False)
+    assert opened[0].moved({42: "full"}) == 1
+    assert sorted(shape(opened[0].engine)) == sorted(shape(notebook_from_zero(clock).engine))
+
+
+def notebook_from_zero(clock) -> Notebook:
+    engine = create_engine(URL)
+    Base.metadata.drop_all(engine)
+    engine.dispose()
+    return Notebook(URL, clock)
+
+
+def shape(engine) -> list[tuple]:
+    """Las columnas, los índices y las reglas de cada tabla, según la base."""
+    questions = (
+        """SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns
+           WHERE table_schema = 'public'""",
+        "SELECT tablename, indexname, indexdef, '' FROM pg_indexes WHERE schemaname = 'public'",
+        """SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid), '' FROM pg_constraint
+           WHERE connamespace = 'public'::regnamespace AND contype <> 'n'""",
+    )
+    with engine.connect() as connection:
+        return [tuple(row) for one in questions for row in connection.execute(text(one))]

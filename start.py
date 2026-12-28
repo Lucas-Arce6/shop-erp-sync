@@ -19,9 +19,15 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 PROJECT = "shop-erp-sync"
-PORTS = {"SHOP_PORT": "8080", "WAREHOUSE_PORT": "8069", "HUB_PORT": "8090"}
+PORTS = {
+    "SHOP_PORT": "8080",
+    "WAREHOUSE_PORT": "8069",
+    "HUB_PORT": "8090",
+    "MAIL_PORT": "8025",
+}
 MODULES = ("sale_management", "stock", "shop_link")
 RENEW_DAYS = 10  # una clave de Odoo dura 90 días: con menos que esto, se saca otra
+SETUP = 3  # la versión de `circuit/odoo/setup.py`: si cambia, se corre otra vez en lo ya armado
 KEY_MARK = "HUB_KEY "  # el renglón con que setup.py entrega la clave. Nunca se muestra
 PORT_TAKEN = re.compile(
     r"already allocated|ports are not available|address already in use", re.IGNORECASE
@@ -133,16 +139,20 @@ def prepare_warehouse(run: Run, keys: Path, today: date) -> None:
         print("Depósito: instalando ventas y stock (un minuto)...")
         odoo_script(run, "company.py")  # antes: el IVA que instala ventas depende del país
         install(run, *MODULES)
-    if days_left(keys, today) < RENEW_DAYS:
+    if days_left(keys, today) < RENEW_DAYS or read_key(keys).get("setup") != SETUP:
         print("Depósito: productos, clientes y la clave del hub...")
         save_key(keys, odoo_script(run, "setup.py"))
     run("up", "-d", "--wait", "warehouse")
 
 
+def read_key(keys: Path) -> dict:
+    """La clave del hub, hasta cuándo sirve, y con qué versión se armó el depósito."""
+    return json.loads(keys.read_text("utf-8")) if keys.exists() else {}
+
+
 def days_left(keys: Path, today: date) -> int:
-    if not keys.exists():
-        return 0
-    return (date.fromisoformat(json.loads(keys.read_text("utf-8"))["expires"]) - today).days
+    key = read_key(keys)
+    return (date.fromisoformat(key["expires"]) - today).days if key else 0
 
 
 def save_key(keys: Path, output: str) -> None:
@@ -151,7 +161,8 @@ def save_key(keys: Path, output: str) -> None:
         raise StartProblem("Odoo no entregó la clave del hub.")
     keys.parent.mkdir(parents=True, exist_ok=True)
     fresh = keys.with_suffix(".new")  # entera o nada: un corte no deja media clave
-    fresh.write_text(found[-1].removeprefix(KEY_MARK), "utf-8")
+    key = json.loads(found[-1].removeprefix(KEY_MARK)) | {"setup": SETUP}
+    fresh.write_text(json.dumps(key), "utf-8")
     fresh.replace(keys)
 
 
@@ -169,7 +180,7 @@ def keys_path() -> Path:
 def warehouse_key(keys: Path) -> str:
     if not keys.exists():
         raise StartProblem("El depósito todavía no está armado: corré antes start.py.")
-    return json.loads(keys.read_text("utf-8"))["key"]
+    return read_key(keys)["key"]
 
 
 # --- La tienda (WooCommerce) ------------------------------------------------------------------
@@ -198,7 +209,7 @@ def prepare_shop(run: Run) -> None:
 def prepare_hub(run: Run) -> None:
     """Va último: necesita la clave de Odoo, y la tienda ya tiene que saber avisarle."""
     print("Hub: prendiéndolo...")
-    run("up", "-d", "--build", "--wait", "hub", "worker", "clock")
+    run("up", "-d", "--build", "--wait", "hub", "worker", "clock", "mail")
 
 
 # --- Todo junto -------------------------------------------------------------------------------
@@ -235,9 +246,11 @@ def main() -> None:
         f"\nListo en {time.monotonic() - began:.0f} s.\n"
         f"  La tienda:   http://localhost:{port_of('SHOP_PORT')}\n"
         f"  El depósito: http://localhost:{port_of('WAREHOUSE_PORT')}\n"
+        f"  Los mails:   http://localhost:{port_of('MAIL_PORT')}\n"
         "Para administrarlos, el usuario es admin y las claves están en .env: SHOP_ADMIN_PASSWORD\n"
         "(en /wp-admin) y WAREHOUSE_ADMIN_PASSWORD.\n"
-        "Lo que compres llega solo al depósito. Para verlo: board.py --watch"
+        "Lo que compres llega solo al depósito, y lo que despaches se completa solo en la tienda.\n"
+        "Para verlo: board.py --watch"
     )
 
 
