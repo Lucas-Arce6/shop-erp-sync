@@ -1,0 +1,99 @@
+# Los dos sistemas: una tienda WooCommerce y un depósito Odoo. No se prende con `docker compose up`, porque
+# la primera vez hay que instalarlos y cargarles los productos, y eso va en orden:
+#
+#   python make_keys.py
+#   python start.py
+#
+# Todo atiende solo en esta compu (127.0.0.1). Para apagar: `docker compose down`. Con `-v` además borra
+# los pedidos, los productos y lo cargado; después `start.py` arma todo de nuevo.
+#
+# Se puede tener otro aparte sin tocar este archivo, con COMPOSE_PROJECT_NAME, SHOP_PORT y WAREHOUSE_PORT.
+name: shop-erp-sync
+
+services:
+  db:  # una base para Odoo y otra para el hub (la usa la próxima etapa)
+    image: postgres:18.7-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      ODOO_DB_PASSWORD: ${ODOO_DB_PASSWORD}
+      HUB_DB_PASSWORD: ${HUB_DB_PASSWORD}
+    volumes:
+      - db:/var/lib/postgresql
+      - ./circuit/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "hub"]
+      interval: 2s
+      retries: 60
+
+  warehouse:  # el depósito
+    image: odoo:20.0-20261223
+    restart: unless-stopped
+    depends_on: {db: {condition: service_healthy}}
+    # Sin la pantalla de administrar bases: viene con una clave conocida, y desde ahí se puede borrar todo.
+    command: ["odoo", "--database", "odoo", "--no-database-list"]
+    environment:  # con los nombres de Postgres, la clave no aparece en la línea de ningún comando
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: odoo
+      PGPASSWORD: ${ODOO_DB_PASSWORD}
+      WAREHOUSE_ADMIN_PASSWORD: ${WAREHOUSE_ADMIN_PASSWORD}
+    volumes:
+      - warehouse:/var/lib/odoo
+      - ./odoo_addon:/mnt/extra-addons:ro
+      - ./circuit:/circuit:ro
+    ports: ["127.0.0.1:${WAREHOUSE_PORT:-8069}:8069"]
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "-o", "/dev/null", "http://127.0.0.1:8069/web/login"]
+      interval: 3s
+      timeout: 30s
+      retries: 60
+
+  shop-db:
+    image: mariadb:11.8.10
+    restart: unless-stopped
+    environment:
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      MARIADB_DATABASE: shop
+      MARIADB_USER: shop
+      MARIADB_PASSWORD: ${SHOP_DB_PASSWORD}
+    volumes: ["shop-db:/var/lib/mysql"]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      retries: 60
+
+  shop:  # la tienda
+    build: circuit/shop
+    image: shop-erp-sync-shop
+    restart: unless-stopped
+    depends_on: {shop-db: {condition: service_healthy}}
+    environment:
+      WORDPRESS_DB_HOST: shop-db
+      WORDPRESS_DB_NAME: shop
+      WORDPRESS_DB_USER: shop
+      WORDPRESS_DB_PASSWORD: ${SHOP_DB_PASSWORD}
+      # Cómo se llama la tienda a sí misma, sin reloj propio, y sin salir a internet a buscar novedades:
+      # el único al que le puede hablar es el hub.
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_HOME', 'http://localhost:${SHOP_PORT:-8080}');
+        define('WP_SITEURL', WP_HOME);
+        define('WP_ENVIRONMENT_TYPE', 'local');
+        define('DISABLE_WP_CRON', true);
+        define('AUTOMATIC_UPDATER_DISABLED', true);
+        define('WP_HTTP_BLOCK_EXTERNAL', true);
+        define('WP_ACCESSIBLE_HOSTS', 'hub');
+      SHOP_ADMIN_PASSWORD: ${SHOP_ADMIN_PASSWORD}
+      SHOP_API_KEY: ${SHOP_API_KEY}
+      SHOP_API_SECRET: ${SHOP_API_SECRET}
+    volumes:
+      - shop:/var/www/html
+      - ./circuit:/circuit:ro
+    ports: ["127.0.0.1:${SHOP_PORT:-8080}:80"]
+    healthcheck:  # sin instalar todavía manda a la página de instalación (302), y eso también vale
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/wp-login.php | grep -q '^[23]'"]
+      interval: 2s
+      timeout: 20s
+      retries: 90
+
+volumes: {db: {}, warehouse: {}, shop-db: {}, shop: {}}
