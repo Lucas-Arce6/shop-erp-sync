@@ -1,7 +1,7 @@
 name: circuit
 
-# La tienda y el depósito de verdad, armados de cero: compra, cruza, repite y apaga Odoo. Baja más de
-# un giga, así que corre solo cuando un pull request toca algo del circuito, o a mano.
+# Todo de verdad, armado de cero: compra, apaga Odoo, su base y el hub, y mata al que trabaja a la mitad.
+# Baja más de un giga, así que corre solo cuando un pull request toca algo del circuito, o a mano.
 on:
   workflow_dispatch:
   pull_request:
@@ -10,10 +10,14 @@ on:
       - "hub/**"
       - "odoo_addon/**"
       - "compose.yaml"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "requirements-docker.txt"
+      - "run_hub.py"
+      - "local.py"
       - "make_keys.py"
       - "start.py"
       - "buy.py"
-      - "cross_order.py"
       - "try_circuit.py"
       - ".github/workflows/circuit.yml"
 

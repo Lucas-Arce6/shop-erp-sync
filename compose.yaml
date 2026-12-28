@@ -1,4 +1,4 @@
-# Los dos sistemas: una tienda WooCommerce y un depósito Odoo. No se prende con `docker compose up`, porque
+# Los dos sistemas, una tienda WooCommerce y un depósito Odoo, y el hub que los conecta. No se prende con `docker compose up`, porque
 # la primera vez hay que instalarlos y cargarles los productos, y eso va en orden:
 #
 #   python make_keys.py
@@ -7,11 +7,12 @@
 # Todo atiende solo en esta compu (127.0.0.1). Para apagar: `docker compose down`. Con `-v` además borra
 # los pedidos, los productos y lo cargado; después `start.py` arma todo de nuevo.
 #
-# Se puede tener otro aparte sin tocar este archivo, con COMPOSE_PROJECT_NAME, SHOP_PORT y WAREHOUSE_PORT.
+# Se puede tener otro aparte sin tocar este archivo, con COMPOSE_PROJECT_NAME, SHOP_PORT,
+# WAREHOUSE_PORT y HUB_PORT.
 name: shop-erp-sync
 
 services:
-  db:  # una base para Odoo y otra para el hub (la usa la próxima etapa)
+  db:  # una base para Odoo y otra para el hub
     image: postgres:18.7-alpine
     restart: unless-stopped
     environment:
@@ -68,7 +69,7 @@ services:
     image: shop-erp-sync-shop
     restart: unless-stopped
     depends_on: {shop-db: {condition: service_healthy}}
-    environment:
+    environment: &shop-environment
       WORDPRESS_DB_HOST: shop-db
       WORDPRESS_DB_NAME: shop
       WORDPRESS_DB_USER: shop
@@ -86,7 +87,8 @@ services:
       SHOP_ADMIN_PASSWORD: ${SHOP_ADMIN_PASSWORD}
       SHOP_API_KEY: ${SHOP_API_KEY}
       SHOP_API_SECRET: ${SHOP_API_SECRET}
-    volumes:
+      SHOP_HOOK_SECRET: ${SHOP_HOOK_SECRET}
+    volumes: &shop-volumes
       - shop:/var/www/html
       - ./circuit:/circuit:ro
     ports: ["127.0.0.1:${SHOP_PORT:-8080}:80"]
@@ -95,5 +97,52 @@ services:
       interval: 2s
       timeout: 20s
       retries: 90
+
+  clock:  # el reloj de la tienda: hace que sus avisos salgan aunque nadie la visite
+    image: shop-erp-sync-shop
+    restart: unless-stopped
+    init: true  # para que se apague en el acto
+    depends_on: {shop: {condition: service_healthy}}
+    user: www-data
+    entrypoint: ["sh", "/circuit/shop/clock.sh"]
+    environment: *shop-environment
+    volumes: *shop-volumes
+
+  hub:  # recibe los avisos de la tienda y los anota
+    build: .
+    image: shop-erp-sync-hub
+    restart: unless-stopped
+    init: true
+    depends_on: {db: {condition: service_healthy}}
+    command: ["python", "run_hub.py", "receive"]
+    environment:
+      HUB_DB_PASSWORD: ${HUB_DB_PASSWORD}
+      SHOP_HOOK_SECRET: ${SHOP_HOOK_SECRET}
+    ports: ["127.0.0.1:${HUB_PORT:-8090}:8090"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8090/healthz')"]
+      interval: 5s
+      retries: 30
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  worker:  # toma cada pedido anotado y deja a Odoo igual que la tienda
+    image: shop-erp-sync-hub
+    restart: unless-stopped
+    init: true
+    depends_on: {hub: {condition: service_healthy}}  # no lo necesita para andar: es por quién arma la imagen
+    command: ["python", "run_hub.py", "work"]
+    environment:
+      HUB_DB_PASSWORD: ${HUB_DB_PASSWORD}
+      SHOP_API_KEY: ${SHOP_API_KEY}
+      SHOP_API_SECRET: ${SHOP_API_SECRET}
+      SHOP_PUBLIC_URL: http://localhost:${SHOP_PORT:-8080}
+      SWEEP_SECONDS: ${SWEEP_SECONDS:-300}
+    volumes:  # solo la clave de su circuito. Va la carpeta y no el archivo, porque start.py lo reemplaza
+      - ./keys/${COMPOSE_PROJECT_NAME}:/keys:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
 volumes: {db: {}, warehouse: {}, shop-db: {}, shop: {}}

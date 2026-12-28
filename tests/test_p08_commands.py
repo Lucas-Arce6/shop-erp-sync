@@ -1,164 +1,40 @@
-"""Los programas que corre una persona: comprar en la tienda y cruzar un pedido."""
+"""Los programas de alrededor: comprar en la tienda, encontrar cada sistema y prender el hub."""
 
 import json
-import re
 from pathlib import Path
 
 import httpx
 import pytest
-from fake_odoo import FakeOdoo
 
-import cross_order
+import local
+import run_hub
+import start
 from buy import SAMPLE_BUYER, buy
-from cross_order import SENTENCES, cross, main
-from hub import orders
-from hub.errors import Refused
-from hub.odoo import OdooClient
-from hub.shop import ShopClient, sign
+from hub.errors import NoAnswer, Refused
+from hub.shop import sign
 
 ORDER = json.loads(Path(__file__).with_name("shop_order.json").read_text("utf-8"))
 
 
-@pytest.fixture
-def fake() -> FakeOdoo:
-    odoo = FakeOdoo()
-    odoo.product("SPK-1")
-    odoo.product("SHIPPING")
-    return odoo
-
-
-def shop(**changes) -> ShopClient:
-    return shop_that(lambda request: httpx.Response(200, json=ORDER | changes))
-
-
-def shop_that(answer) -> ShopClient:
-    http = httpx.Client(transport=httpx.MockTransport(answer))
-    return ShopClient("http://localhost:8080", "http://localhost:8080", "ck", "cs", http)
-
-
-def warehouse(fake: FakeOdoo) -> OdooClient:
-    return OdooClient("http://localhost:8069", "odoo", "key", fake.http())
-
-
-def off(request: httpx.Request) -> httpx.Response:
-    raise httpx.ConnectError("apagado", request=request)
-
-
-# --- Cruzar un pedido
-
-
-def test_crossed(fake):
-    code, said = cross(42, shop(), warehouse(fake))
-    assert code == 0
-    assert "42" in said and "S00001" in said and "SPK-1" not in said
-
-
-def test_crossed_without_enough_stock(fake):
-    fake.tables["product.product"][1]["free_qty"] = 1
-    code, said = cross(42, shop(), warehouse(fake))
-    assert code == 0  # el cliente ya compró: se carga igual
-    assert "S00001" in said and "SPK-1" in said
-
-
-@pytest.mark.parametrize("status", ["on-hold", "refunded"])
-def test_only_paid_orders_are_carried(fake, status):
-    code, said = cross(42, shop(status=status), warehouse(fake))
-    assert code == 1 and status in said and "solo se llevan los pagados" in said
-    assert not fake.calls
-
-
-def test_needs_a_person(fake):
-    fake.tables["product.product"].pop(1)
-    code, said = cross(42, shop(), warehouse(fake))
-    assert code == 2 and "SPK-1" in said
-
-
-FACTS = {
-    "not_simple": {"odd": ["coupon", "currency"]},
-    "no_email": {},
-    "unknown_code": {"codes": ["LAMP-X"]},
-    "repeated_code": {"codes": ["SPK-1", "TNT-101"]},
-    "two_customers": {"email": "ana@mail.test", "customers": ["Ana", "Ana N."]},
-    "no_address": {},
-    "changed_after_loading": {"order": "S00001", "changed": ["address", "lines"]},
-    "total_differs": {"order": "S00001", "shop": "10.00 ARS", "warehouse": "12.00 ARS"},
-    "cancelled_in_warehouse": {"order": "S00001"},
-}
-
-
-@pytest.mark.parametrize("reason", FACTS)
-def test_every_reason_has_a_sentence_with_its_facts(fake, monkeypatch, reason):
-    def ask_a_person(order, odoo):
-        raise orders.NeedsPerson(reason, **FACTS[reason])
-
-    monkeypatch.setattr(cross_order, "carry", ask_a_person)
-    code, said = cross(42, shop(), warehouse(fake))
-    assert code == 2
-    for fact in FACTS[reason].values():
-        for word in [fact] if isinstance(fact, str) else fact:
-            assert cross_order.ODD.get(word, word) in said
-    assert not re.search(r"[{}\[\]]", said)
-
-
-def test_no_reason_is_left_without_a_sentence():
-    source = Path(orders.__file__).read_text("utf-8")
-    used = set(re.findall(r'NeedsPerson\(\s*"(\w+)"', source))
-    assert used == set(SENTENCES) == set(FACTS)
-
-
-@pytest.mark.parametrize(
-    ("answer", "expected"),
-    [
-        (off, r"tienda no contesta.*start\.py"),
-        (lambda _: httpx.Response(500, json={"message": "se rompió"}), "tienda falló.*se rompió"),
-        (
-            lambda _: httpx.Response(404, json={"message": "Invalid ID."}),
-            "tienda dijo que no.*Invalid",
-        ),
-    ],
-)
-def test_the_shop_fails(fake, answer, expected):
-    code, said = cross(42, shop_that(answer), warehouse(fake))
-    assert code == 1 and re.search(expected, said)
-    assert not fake.calls
-
-
-def test_an_expired_key_says_how_to_get_another(fake):
-    """La clave de Odoo dura 90 días, y Docker puede quedar prendido más que eso."""
-    refuse = httpx.MockTransport(lambda _: httpx.Response(401, json={"message": "Invalid apikey"}))
-    odoo = OdooClient("http://localhost:8069", "odoo", "key", httpx.Client(transport=refuse))
-    code, said = cross(42, shop(), odoo)
-    assert code == 1 and "start.py" in said and "Insistir" not in said
-
-
-def test_the_warehouse_is_off(fake):
-    fake.unplug_at = 1
-    code, said = cross(42, shop(), warehouse(fake))
-    assert code == 1 and re.search(r"depósito no contesta.*start\.py", said)
-
-
-def test_exit_code_and_message_reach_the_terminal(monkeypatch, capsys):
-    monkeypatch.setattr(cross_order, "clients", lambda: (None, None))
-    monkeypatch.setattr(cross_order, "cross", lambda order_id, *_: (2, f"mirar el {order_id}"))
-    with pytest.raises(SystemExit) as caught:
-        main(["42"])
-    assert caught.value.code == 2
-    assert "mirar el 42" in capsys.readouterr().out
+# --- Encontrar cada sistema
 
 
 def test_without_the_circuit_it_says_what_to_run(monkeypatch, tmp_path):
-    monkeypatch.setattr(cross_order, "HERE", tmp_path)
-    with pytest.raises(SystemExit, match=r"start\.py"):
-        main(["42"])
+    monkeypatch.setattr(start, "HERE", tmp_path)
+    with pytest.raises(start.StartProblem, match=r"start\.py"):
+        local.clients()
 
 
 def test_connects_without_the_slow_name(monkeypatch, tmp_path):
     """En Windows `localhost` pierde dos segundos por conexión: se llega por 127.0.0.1. La firma, en
     cambio, va con el nombre que la tienda usa para sí misma."""
     (tmp_path / ".env").write_text("SHOP_API_KEY=ck\nSHOP_API_SECRET=cs\n", "utf-8")
-    (tmp_path / "odoo.json").write_text('{"key": "k", "expires": "2027-03-28"}', "utf-8")
-    monkeypatch.setattr(cross_order, "HERE", tmp_path)
-    monkeypatch.setattr(cross_order, "keys_path", lambda: tmp_path / "odoo.json")
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "try")
+    (tmp_path / "keys" / "try").mkdir(parents=True)
+    (tmp_path / "keys" / "try" / "odoo.json").write_text(
+        '{"key": "k", "expires": "2027-03-28"}', "utf-8"
+    )
+    monkeypatch.setattr(start, "HERE", tmp_path)
     monkeypatch.setenv("SHOP_PORT", "18080")
     seen = []
 
@@ -167,8 +43,8 @@ def test_connects_without_the_slow_name(monkeypatch, tmp_path):
         return httpx.Response(200, json=ORDER if "orders" in request.url.path else [])
 
     client = httpx.Client(transport=httpx.MockTransport(answer))
-    monkeypatch.setattr(cross_order.httpx, "Client", lambda: client)
-    shop_client, odoo = cross_order.clients()
+    monkeypatch.setattr(local.httpx, "Client", lambda: client)
+    shop_client, odoo = local.clients()
     shop_client.order(42)
     odoo.call("res.partner", "search_read", domain=[], fields=[])
     assert [(url.host, url.port) for url in seen] == [("127.0.0.1", 18080), ("127.0.0.1", 8069)]
@@ -176,6 +52,54 @@ def test_connects_without_the_slow_name(monkeypatch, tmp_path):
     address = "http://localhost:18080/wp-json/wc/v3/orders/42"
     nonce, timestamp = sent["oauth_nonce"], int(sent["oauth_timestamp"])
     assert sent == sign("GET", address, {}, "ck", "cs", nonce, timestamp)
+
+
+# --- El hub, adentro de su caja
+
+
+def test_the_key_is_read_each_time(tmp_path):
+    """`start.py` la cambia cuando está por vencer, y el que trabaja no se reinicia por eso."""
+    file = tmp_path / "odoo.json"
+    with pytest.raises(NoAnswer, match=r"start\.py"):
+        run_hub.warehouse_key(file)
+    for key in ("una", "otra"):
+        file.write_text(json.dumps({"key": key}), "utf-8")
+        assert run_hub.warehouse_key(file) == key
+
+
+class Broken:
+    """Un trabajador con el que falla todo: la base caída, un error nuestro, y después nada."""
+
+    def __init__(self):
+        self.turns = [ConnectionError("sin base"), KeyError("x"), True, False]
+        self.started_over = 0
+
+    def step(self) -> bool:
+        turn = self.turns.pop(0)
+        if isinstance(turn, Exception):
+            raise turn
+        return turn
+
+    def start_over(self) -> None:
+        self.started_over += 1
+
+
+def test_nothing_stops_the_worker():
+    worker, slept = Broken(), []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        if not worker.turns:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_hub.keep_working(worker, sleep)
+    assert worker.started_over == 2  # no se sabe qué se perdió: repasa
+    assert slept == [
+        run_hub.AFTER_ERROR,
+        run_hub.AFTER_ERROR,
+        run_hub.IDLE,
+    ]  # con trabajo, no espera
 
 
 # --- Comprar como un cliente

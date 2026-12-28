@@ -1,8 +1,8 @@
 """Un Odoo de mentira, en memoria, que contesta por el mismo camino que el de verdad (JSON-2).
 
 Hace solo lo que usa el hub, pero con las reglas medidas en el Odoo 20 real: `shop_key` no se repite, un
-campo mal escrito da 500, y confirmar dos veces da 422. Además sabe fallar a propósito: perder la
-respuesta de una llamada después de guardar, o no recibirla nunca.
+campo mal escrito da 500, confirmar dos veces da 422, y deja cancelar lo que ya se despachó. Además sabe
+fallar a propósito: perder la respuesta de una llamada después de guardar, o no recibirla nunca.
 """
 
 import json
@@ -24,11 +24,14 @@ FIELDS = {
     "sale.order.line": {
         "order_id", "product_id", "product_uom_qty", "price_unit", "display_type",
     },
-    "stock.move": {"product_id", "state", "sale_line_id.order_id", "quantity"},
+    "stock.move": {
+        "product_id", "state", "sale_line_id.order_id", "quantity", "location_dest_usage",
+    },
     "res.country.state": {"code", "country_id", "country_id.code"},
 }  # fmt: skip
 LINKS = {"partner_id", "partner_shipping_id", "parent_id", "product_id", "state_id", "country_id"}
 LINKS |= {"order_id"}
+OF_ORDER = "sale_line_id.order_id"
 
 
 class OdooError(Exception):
@@ -62,6 +65,8 @@ class FakeOdoo:
         self.requests: list[httpx.Request] = []
         self.lose_answer: int | None = None  # guarda, pero la respuesta de la llamada N se pierde
         self.unplug_at: int | None = None  # la llamada N ni siquiera llega
+        self.down: int | None = None  # 0, apagado. Otro número, lo que contesta a todo
+        self.guard: Callable[[str, str, dict], Any] | None = None  # una queja propia de cada test
         self.currency = "ARS"
         self.before: dict[tuple[str, str], Callable[[], Any]] = {}  # algo que pasa justo antes
         for code in ("S", "X", "C"):
@@ -92,6 +97,12 @@ class FakeOdoo:
             ]
         return list(self.tables[model].values())
 
+    def ship(self, order_id: int, only: int | None = None) -> None:
+        """El depósito lo despacha. Con `only`, salen los primeros renglones y el resto espera."""
+        moves = [move for move in self.rows("stock.move") if move[OF_ORDER] == order_id]
+        for move in moves[:only]:
+            move["state"] = "done"
+
     # --- La puerta de entrada
 
     def http(self) -> httpx.Client:
@@ -102,9 +113,13 @@ class FakeOdoo:
         _, prefix, version, model, method = request.url.path.split("/")
         assert (request.method, prefix, version) == ("POST", "json", "2")
         self.calls.append((model, method))
-        if len(self.calls) == self.unplug_at:
+        if len(self.calls) == self.unplug_at or self.down == 0:
             raise httpx.ConnectError("apagado", request=request)
+        if self.down:
+            return httpx.Response(self.down, json={"message": "Not Found"})
         try:
+            if self.guard:
+                self.guard(model, method, json.loads(request.content))
             if action := self.before.pop((model, method), None):
                 action()
             answer = self._run(model, method, json.loads(request.content))
@@ -129,9 +144,15 @@ class FakeOdoo:
             for order_id in body["ids"]:
                 self._confirm(self.tables[model][order_id])
             return True
+        if (model, method) == ("sale.order", "action_cancel"):
+            for order_id in body["ids"]:
+                self._cancel(self.tables[model][order_id])
+            return True
         raise OdooError(404, f"{model}.{method} no existe")
 
-    def _search_read(self, model: str, context: dict, domain: list, fields: list) -> list[dict]:
+    def _search_read(
+        self, model: str, context: dict, domain: list, fields: list, limit: int | None = None
+    ) -> list[dict]:
         used = [term[0] for term in domain if isinstance(term, list)]
         self._known(model, [*used, *fields])
         hide = context.get("active_test", True) and "active" not in used
@@ -140,7 +161,7 @@ class FakeOdoo:
             {"id": row["id"]} | {name: self._shown(row, name) for name in fields}
             for row in rows
             if matches(row, domain)
-        ]
+        ][:limit]
 
     def _shown(self, row: dict, field: str) -> Any:
         value = row.get(field, False)
@@ -194,4 +215,13 @@ class FakeOdoo:
                 "assigned" if taken == wanted else "partially_available" if taken else "confirmed"
             )
             move = {"product_id": product["id"], "state": state, "quantity": taken}
-            self.add("stock.move", move | {"sale_line_id.order_id": order["id"]})
+            move |= {"wanted": wanted, "location_dest_usage": "customer"}
+            self.add("stock.move", move | {OF_ORDER: order["id"]})
+
+    def _cancel(self, order: dict) -> None:
+        """No se queja aunque ya esté cancelado o despachado. Lo que no salió vuelve a estar libre."""
+        order["state"] = "cancel"
+        for move in self.rows("stock.move"):
+            if move[OF_ORDER] == order["id"] and move["state"] not in ("done", "cancel"):
+                move["state"] = "cancel"
+                self.tables["product.product"][move["product_id"]]["free_qty"] += move["wanted"]

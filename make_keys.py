@@ -3,7 +3,8 @@
     python make_keys.py
 
 Son contraseñas al azar que solo sirven en esta compu: no hay que registrarse en ningún lado. El
-archivo queda fuera de git. Si ya existe no lo pisa, porque los sistemas ya armados usan esas claves.
+archivo queda fuera de git. Si ya existe, le agrega solo las que falten: los sistemas ya armados usan las
+otras.
 """
 
 import secrets
@@ -26,12 +27,22 @@ def fill(example: str) -> str:
     return "\n".join(line + random_key() if line.endswith("=") else line for line in lines) + "\n"
 
 
+def missing(example: str, made: str) -> list[str]:
+    """Los renglones del ejemplo que el archivo todavía no tiene."""
+    have = {line.split("=", 1)[0] for line in made.splitlines()}
+    return [line for line in example.splitlines() if line.endswith("=") and line[:-1] not in have]
+
+
 def main() -> None:
-    try:
-        with KEYS.open("x", encoding="utf-8", newline="\n") as file:
-            file.write(fill(EXAMPLE.read_text("utf-8")))
-    except FileExistsError:
-        raise SystemExit(f"Ya hay claves en {KEYS}: no las toco.") from None
+    example = EXAMPLE.read_text("utf-8")
+    made = KEYS.read_text("utf-8") if KEYS.exists() else example
+    full = fill("\n".join([*made.splitlines(), *missing(example, made)]))
+    if KEYS.exists() and full.splitlines() == made.splitlines():
+        print(f"Las claves ya están en {KEYS}: no toco nada.")
+        return
+    new = KEYS.with_name(KEYS.name + ".new")  # si se corta, el archivo de antes queda entero
+    new.write_text(full, "utf-8", newline="\n")
+    new.replace(KEYS)
     print(f"Guardé las claves en {KEYS}. Lo que sigue: python start.py")
 
 

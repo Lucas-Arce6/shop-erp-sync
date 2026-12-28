@@ -1,4 +1,4 @@
-"""Prende la tienda y el depósito, y la primera vez los arma: instala, configura y carga los productos.
+"""Prende la tienda, el depósito y el hub. La primera vez los arma: instala, configura y carga los productos.
 
     python make_keys.py     (una sola vez)
     python start.py
@@ -19,6 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 PROJECT = "shop-erp-sync"
+PORTS = {"SHOP_PORT": "8080", "WAREHOUSE_PORT": "8069", "HUB_PORT": "8090"}
 MODULES = ("sale_management", "stock", "shop_link")
 RENEW_DAYS = 10  # una clave de Odoo dura 90 días: con menos que esto, se saca otra
 KEY_MARK = "HUB_KEY "  # el renglón con que setup.py entrega la clave. Nunca se muestra
@@ -73,12 +74,15 @@ def read_keys(path: Path) -> dict[str, str]:
     return {name.strip(): value.strip() for name, value in pairs if value.strip()}
 
 
+def port_of(name: str) -> str:
+    return os.environ.get(name, PORTS[name])
+
+
 def explain(output: str) -> str:
     if DOCKER_OFF.search(output):
         return "Docker no está prendido: abrí Docker Desktop y probá de nuevo."
     if PORT_TAKEN.search(output) and (port := re.search(r"127\.0\.0\.1:([1-9]\d+)", output)):
-        warehouse = port[1] == os.environ.get("WAREHOUSE_PORT", "8069")
-        name = "WAREHOUSE_PORT" if warehouse else "SHOP_PORT"
+        name = next((name for name in PORTS if port_of(name) == port[1]), "otro número")
         return f"El puerto {port[1]} ya lo usa otro programa. Cerralo, o elegí otro con {name}."
     for secret in read_keys(HERE / ".env").values():  # un programa puede repetir la que recibió
         output = output.replace(secret, "***")
@@ -152,9 +156,14 @@ def save_key(keys: Path, output: str) -> None:
 
 
 def keys_path() -> Path:
-    """Dónde se guarda la clave de Odoo. Un circuito aparte tiene la suya."""
+    """Dónde se guarda la clave de Odoo. Cada circuito tiene su carpeta, y es la única que ve su hub."""
     project = os.environ.get("COMPOSE_PROJECT_NAME", PROJECT)
-    return HERE / "keys" / ("" if project == PROJECT else project) / "odoo.json"
+    path = HERE / "keys" / project / "odoo.json"
+    before = HERE / "keys" / "odoo.json"  # donde la guardaba la primera versión
+    if project == PROJECT and before.exists() and not path.exists():
+        path.parent.mkdir(exist_ok=True)
+        before.replace(path)
+    return path
 
 
 def warehouse_key(keys: Path) -> str:
@@ -183,12 +192,29 @@ def prepare_shop(run: Run) -> None:
     run(*in_shop(f"{wp} eval-file /circuit/shop/setup.php"))
 
 
-# --- Los dos a la vez -------------------------------------------------------------------------
+# --- El hub -----------------------------------------------------------------------------------
+
+
+def prepare_hub(run: Run) -> None:
+    """Va último: necesita la clave de Odoo, y la tienda ya tiene que saber avisarle."""
+    print("Hub: prendiéndolo...")
+    run("up", "-d", "--build", "--wait", "hub", "worker", "clock")
+
+
+# --- Todo junto -------------------------------------------------------------------------------
+
+
+def check_keys() -> None:
+    keys = read_keys(HERE / ".env")
+    example = (HERE / ".env.example").read_text("utf-8").splitlines()
+    names = [line[:-1] for line in example if line.endswith("=")]
+    if missing := [name for name in names if name not in keys]:
+        what = f"Faltan claves ({', '.join(missing)})" if keys else "Faltan las claves"
+        raise SystemExit(f"{what}: corré antes make_keys.py, que está al lado de este.")
 
 
 def main() -> None:
-    if not (HERE / ".env").exists():
-        raise SystemExit("Faltan las claves: corré antes make_keys.py, que está al lado de este.")
+    check_keys()
     began = time.monotonic()
     with ThreadPoolExecutor() as pool:
         jobs = [
@@ -201,15 +227,17 @@ def main() -> None:
             raise problem
     if any(problems):
         raise SystemExit("\n".join(dict.fromkeys(str(problem) for problem in problems if problem)))
-    shop, warehouse = (
-        os.environ.get(*x) for x in (("SHOP_PORT", "8080"), ("WAREHOUSE_PORT", "8069"))
-    )
+    try:
+        prepare_hub(docker_compose)
+    except StartProblem as problem:
+        raise SystemExit(str(problem)) from None
     print(
         f"\nListo en {time.monotonic() - began:.0f} s.\n"
-        f"  La tienda:   http://localhost:{shop}\n"
-        f"  El depósito: http://localhost:{warehouse}\n"
+        f"  La tienda:   http://localhost:{port_of('SHOP_PORT')}\n"
+        f"  El depósito: http://localhost:{port_of('WAREHOUSE_PORT')}\n"
         "Para administrarlos, el usuario es admin y las claves están en .env: SHOP_ADMIN_PASSWORD\n"
-        "(en /wp-admin) y WAREHOUSE_ADMIN_PASSWORD."
+        "(en /wp-admin) y WAREHOUSE_ADMIN_PASSWORD.\n"
+        "Lo que compres llega solo al depósito. Para verlo: board.py --watch"
     )
 
 

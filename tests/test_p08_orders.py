@@ -2,53 +2,15 @@
 
 import copy
 from dataclasses import replace
-from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
 from fake_odoo import FakeOdoo, OdooError
+from p08_samples import ADDRESS, ORDER, client
 
 from hub.errors import NoAnswer, Refused
-from hub.odoo import OdooClient
 from hub.orders import Crossed, NeedsPerson, carry, ready
-from hub.shop import Address, Line, ShopOrder
-
-ADDRESS = Address(
-    name="Íñigo D'Angelo",
-    street="Av. San Martín 1200, Piso 3",
-    city="Córdoba",
-    state="X",
-    postcode="5000",
-    country="AR",
-    phone="341 555 0101",
-)
-ORDER = ShopOrder(
-    id=42,
-    status="processing",
-    total=Decimal("2920.55"),
-    shipping=Decimal("500.55"),
-    email="ana@mail.test",
-    customer="Ana Núñez",
-    address=ADDRESS,
-    lines=(Line("SPK-001", 2, Decimal("1000.00")), Line("LMP-001", 1, Decimal("420.00"))),
-    modified=datetime(2026, 12, 28, 3, 10, 7, tzinfo=UTC),
-    odd=(),
-    note="",
-)
-
-
-@pytest.fixture
-def fake() -> FakeOdoo:
-    """Un depósito con tres productos. Los precios de hoy no son los que pagó el cliente."""
-    odoo = FakeOdoo()
-    odoo.product("SPK-001", price=1500)
-    odoo.product("LMP-001", price=999)
-    odoo.product("SHIPPING")
-    return odoo
-
-
-def client(fake: FakeOdoo) -> OdooClient:
-    return OdooClient("http://localhost:8069", "odoo", "key", fake.http())
+from hub.shop import Line, ShopOrder
 
 
 def needs_person(fake: FakeOdoo, order: ShopOrder) -> NeedsPerson:
@@ -183,7 +145,8 @@ def test_changed_after_loading_goes_to_a_person(fake, state, change, what):
     fake.tables["sale.order"][1]["state"] = state
     before = copy.deepcopy(saved(fake))
     asked = needs_person(fake, replace(ORDER, **change))
-    assert asked.reason == "changed_after_loading"
+    loaded = state == "sale"
+    assert asked.reason == ("changed_after_loading" if loaded else "changed_before_confirming")
     assert asked.facts == {"order": "S00001", "changed": what}
     assert saved(fake) == before
 
@@ -194,7 +157,7 @@ def test_once_a_person_fixes_it_the_order_goes_on(fake):
         carry(ORDER, client(fake))
     assert [row["street"] for row in fake.rows("res.partner")[1:]] == [ADDRESS.street]
     corrected = replace(ORDER, address=replace(ADDRESS, street="Belgrano 450"))
-    assert needs_person(fake, corrected).reason == "changed_after_loading"
+    assert needs_person(fake, corrected).reason == "changed_before_confirming"
     assert fake.rows("sale.order")[0]["state"] == "draft"
     fake.tables["res.partner"][2]["street"] = "Belgrano 450"  # la persona la corrige en Odoo
     assert carry(corrected, client(fake)).name == "S00001"

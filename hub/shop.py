@@ -8,14 +8,18 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
-from hub.errors import ask
+from hub.errors import read, send
 
 CURRENCY = "ARS"
+ORDERS = "/wp-json/wc/v3/orders"
+NOTICES = "/wp-json/wc/v3/webhooks"
+NOTICES_URL = "http://hub:8090/shop/notices"  # adónde avisa la tienda. La misma está en setup.php
 CENT = Decimal("0.01")
 
 
@@ -50,6 +54,14 @@ class ShopOrder:
     modified: datetime  # en UTC
     odd: tuple[str, ...]  # lo que no sabemos pasar solos. Vacío, es una compra común
     note: str  # lo que escribió el cliente al comprar: "el timbre no anda"
+
+
+@dataclass(frozen=True)
+class Changes:
+    """Los pedidos que cambiaron, con la fecha del cambio, y qué hora era en la tienda al preguntar."""
+
+    orders: list[tuple[int, datetime]]
+    now: datetime
 
 
 # --- La firma ---------------------------------------------------------------------------------
@@ -118,6 +130,11 @@ def parse_line(item: dict) -> tuple[Line, tuple[str, ...]]:
     return Line(sku, quantity, unit), odd
 
 
+def utc(text: str) -> datetime:
+    """Las fechas `_gmt` de la tienda, que no dicen que son en hora universal."""
+    return datetime.fromisoformat(text).replace(tzinfo=UTC)
+
+
 def parse_order(data: dict) -> ShopOrder:
     lines = [parse_line(item) for item in data["line_items"]]
     odd = [name for _, names in lines for name in names]
@@ -142,7 +159,7 @@ def parse_order(data: dict) -> ShopOrder:
         customer=full_name(billing) or email,
         address=parse_address(data),
         lines=tuple(line for line, _ in lines),
-        modified=datetime.fromisoformat(data["date_modified_gmt"]).replace(tzinfo=UTC),
+        modified=utc(data["date_modified_gmt"]),
         odd=tuple(dict.fromkeys(odd)),  # sin repetir y en el mismo orden
         note=data["customer_note"].strip(),
     )
@@ -160,17 +177,60 @@ class ShopClient:
         self._key, self._secret, self._http = key, secret, http
 
     def order(self, order_id: int) -> ShopOrder:
-        return parse_order(self.get(f"/wp-json/wc/v3/orders/{order_id}"))
+        return parse_order(self.get(f"{ORDERS}/{order_id}"))
+
+    def alive(self) -> None:
+        """No hace nada si la tienda anda, y si no, tira el error. Lee pedidos, como el trabajo de verdad."""
+        self.get(ORDERS, per_page="1", _fields="id")
+
+    def changed_since(self, since: datetime) -> Changes:
+        """Lo que cambió después de `since`, incluido lo que fue a parar a la papelera."""
+        asked = {
+            "modified_after": f"{since.astimezone(UTC):%Y-%m-%dT%H:%M:%S}",
+            "dates_are_gmt": "true",
+            "orderby": "id",  # por número, que no cambia: si uno se modifica mientras tanto, no se mueve
+            "order": "asc",
+            "per_page": "100",
+            "_fields": "id,date_modified_gmt",
+        }
+        orders, now = [], None
+        for status in ("any", "trash"):  # "any" son todos menos la papelera
+            page, pages = 0, 1
+            while page < pages:
+                page += 1
+                wanted = asked | {"status": status, "page": str(page)}
+                response = self._send("GET", ORDERS, wanted)
+                now = now or parsedate_to_datetime(response.headers["Date"])
+                pages = int(response.headers["X-WP-TotalPages"])
+                rows = read("shop", response)
+                orders += [(row["id"], utc(row["date_modified_gmt"])) for row in rows]
+        return Changes(orders, now)
+
+    def turn_on_notices(self) -> tuple[str, ...]:
+        """Prende los avisos que la tienda apagó sola. Los que pausó una persona quedan como están."""
+        turned_on = []
+        for notice in self.get(NOTICES, per_page="100"):
+            if (notice["status"], notice["delivery_url"]) == ("disabled", NOTICES_URL):
+                self._send("PUT", f"{NOTICES}/{notice['id']}", json={"status": "active"})
+                turned_on.append(notice["topic"])
+        return tuple(turned_on)
 
     def get(self, path: str, **params: str) -> Any:
-        """Una lectura de la API de la tienda, firmada."""
+        """Una lectura de la API de la tienda."""
+        return read("shop", self._send("GET", path, params))
+
+    def _send(
+        self, method: str, path: str, params: dict[str, str] | None = None, **request: Any
+    ) -> httpx.Response:
+        """Un pedido a la tienda, firmado."""
         signed = sign(
-            "GET",
+            method,
             self.public_url + path,
-            params,
+            params or {},
             self._key,
             self._secret,
             secrets.token_hex(16),
             int(time.time()),
         )
-        return ask("shop", self._http, "GET", self.base_url + path, params=signed)
+        url = self.base_url + path
+        return send("shop", self._http, method, url, params=signed, **request)

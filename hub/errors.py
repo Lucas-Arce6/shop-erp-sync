@@ -69,7 +69,12 @@ def send(system: str, http: httpx.Client, method: str, url: str, **request: Any)
 
 def ask(system: str, http: httpx.Client, method: str, url: str, **request: Any) -> Any:
     """Lo mismo, pero devuelve el JSON que contestaron."""
+    return read(system, send(system, http, method, url, **request))
+
+
+def read(system: str, response: httpx.Response) -> Any:
+    """Los datos de una respuesta."""
     try:
-        return send(system, http, method, url, **request).json()
+        return response.json()
     except ValueError:  # una página en vez de datos: algo se rompió del otro lado
         raise Failed(system, "contestó algo que no es JSON") from None

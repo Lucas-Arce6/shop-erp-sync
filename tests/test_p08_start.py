@@ -13,7 +13,9 @@ import start
 from start import (
     StartProblem,
     docker_compose,
+    keys_path,
     main,
+    prepare_hub,
     prepare_shop,
     prepare_warehouse,
     warehouse_key,
@@ -47,7 +49,10 @@ class FakeDocker:
     def _run(self, args: tuple[str, ...]) -> str:
         line = " ".join(args)
         if args[0] == "up":
-            self.up.add(args[-1])
+            names = [name for name in args[1:] if not name.startswith("-")]
+            if "hub" in names:
+                assert "shop data" in self.done and "warehouse" in self.up, "el hub va último"
+            self.up |= set(names)
             return ""
         if args[0] == "stop":
             self.up.discard(args[-1])
@@ -129,6 +134,8 @@ def test_first_start_does_everything_in_order(keys):
     docker.done.clear()
     prepare_shop(docker)
     assert docker.done == ["wordpress", "woocommerce", "shop data"]
+    prepare_hub(docker)
+    assert {"hub", "worker", "clock"} <= docker.up
 
 
 def test_second_start_installs_nothing(keys):
@@ -147,6 +154,7 @@ def test_start_after_a_cut_only_does_what_is_missing(tmp_path):
     whole = FakeDocker()
     prepare_warehouse(whole, tmp_path / "whole.json", TODAY)
     prepare_shop(whole)
+    prepare_hub(whole)
     assert whole.commands > 8
     for step in range(1, whole.commands + 1):
         docker, keys = FakeDocker(), tmp_path / f"{step}.json"
@@ -154,8 +162,10 @@ def test_start_after_a_cut_only_does_what_is_missing(tmp_path):
         with pytest.raises(StartProblem):
             prepare_warehouse(docker, keys, TODAY)
             prepare_shop(docker)
+            prepare_hub(docker)
         prepare_warehouse(docker, keys, TODAY)
         prepare_shop(docker)
+        prepare_hub(docker)
         assert docker.modules == whole.modules and docker.up == whole.up, step
         for once in ("install base", "install sale_management,stock,shop_link", "wordpress"):
             assert docker.done.count(once) == 1, (step, once)
@@ -246,8 +256,12 @@ def test_no_key_of_the_circuit_is_shown_when_something_fails(monkeypatch, tmp_pa
             r"puerto 8069.*WAREHOUSE_PORT",
         ),
         (
-            "failed to bind host port 127.0.0.1:18080/tcp: address already in use",
-            r"puerto 18080.*SHOP_PORT",
+            "failed to bind host port 127.0.0.1:8080/tcp: address already in use",
+            r"puerto 8080.*SHOP_PORT",
+        ),
+        (
+            "Bind for 127.0.0.1:8090 failed: port is already allocated",
+            r"puerto 8090.*HUB_PORT",
         ),
         ("algo que nunca vimos", "algo que nunca vimos"),
     ],
@@ -273,9 +287,36 @@ def test_clear_message_without_docker_or_keys(monkeypatch, tmp_path):
     with pytest.raises(StartProblem, match="Docker"):
         docker_compose("up")
     monkeypatch.setattr(start, "HERE", tmp_path)  # una carpeta sin .env
+    (tmp_path / ".env.example").write_text("DB_PASSWORD=\n", "utf-8")
     with pytest.raises(SystemExit) as caught:
         main()
     assert "make_keys.py" in str(caught.value)
+
+
+def test_new_keys_missing_say_what_to_run(monkeypatch, tmp_path):
+    """Un circuito de la etapa 1 no tiene el secreto de los avisos."""
+    (tmp_path / ".env.example").write_text("OLD=\nNEW=\n", "utf-8")
+    (tmp_path / ".env").write_text("OLD=abc\n", "utf-8")
+    monkeypatch.setattr(start, "HERE", tmp_path)
+    with pytest.raises(SystemExit, match=r"NEW.*make_keys\.py"):
+        main()
+
+
+def test_each_circuit_keeps_its_own_key(monkeypatch, tmp_path):
+    """El hub ve la carpeta de su circuito y nada más. La clave que ya estaba se muda sola."""
+    monkeypatch.setattr(start, "HERE", tmp_path)
+    monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
+    old = tmp_path / "keys" / "odoo.json"
+    old.parent.mkdir()
+    old.write_text("la de antes", "utf-8")
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "otro")
+    assert keys_path() == tmp_path / "keys" / "otro" / "odoo.json"
+    assert old.exists()
+    monkeypatch.delenv("COMPOSE_PROJECT_NAME")
+    (tmp_path / "keys" / "shop-erp-sync").mkdir()  # Docker la crea si se prende sin `start.py`
+    assert keys_path() == tmp_path / "keys" / "shop-erp-sync" / "odoo.json"
+    assert keys_path().read_text("utf-8") == "la de antes"
+    assert not old.exists()
 
 
 # --- Cómo se arma el circuito
@@ -288,37 +329,76 @@ def names_in(example: str) -> set[str]:
 def test_circuit_listens_only_on_this_computer_with_fixed_versions():
     compose = (HERE / "compose.yaml").read_text("utf-8")
     ports = re.findall(r'ports: \["(.+?)"\]', compose)
-    assert len(ports) == 2 and all(port.startswith("127.0.0.1:") for port in ports)
+    assert len(ports) == 3 and all(port.startswith("127.0.0.1:") for port in ports)
     assert "network_mode" not in compose
     images = re.findall(r"^\s+image: (\S+)", compose, re.MULTILINE)
-    images.remove("shop-erp-sync-shop")  # la que se arma acá
-    dockerfile = (HERE / "circuit" / "shop" / "Dockerfile").read_text("utf-8")
-    images += re.findall(r"^FROM (\S+)", dockerfile, re.MULTILINE)
-    assert len(images) == 5
+    images = [image for image in images if not image.startswith("shop-erp-sync-")]  # las de acá
+    for dockerfile in (HERE / "circuit" / "shop" / "Dockerfile", HERE / "Dockerfile"):
+        images += re.findall(r"^FROM (\S+)", dockerfile.read_text("utf-8"), re.MULTILINE)
+    assert len(images) == 6
     assert all(re.search(r":\D*\d+\.\d+", image) for image in images), images
 
 
 def test_every_variable_is_in_the_example_or_has_a_value():
     names = names_in((HERE / ".env.example").read_text("utf-8"))
+    names.add("COMPOSE_PROJECT_NAME")  # la pone Compose
     compose = (HERE / "compose.yaml").read_text("utf-8")
     for name, rest in re.findall(r"\$\{(\w+)([^}]*)\}", compose):
         assert name in names or rest.startswith(":-"), name
 
 
-def test_keys_are_random_all_different_and_fit(tmp_path, monkeypatch, capsys):
+def test_each_program_gets_only_the_keys_it_uses():
+    """El que atiende la puerta no puede entrar a la tienda ni al depósito."""
+    compose = (HERE / "compose.yaml").read_text("utf-8")
+
+    def keys_of(service: str) -> set[str]:
+        block = re.search(rf"^  {service}:.*?(?=^  \S|\Z)", compose, re.MULTILINE | re.DOTALL)[0]
+        return set(re.findall(r"\$\{(\w+(?:PASSWORD|KEY|SECRET))\}", block))
+
+    assert keys_of("hub") == {"HUB_DB_PASSWORD", "SHOP_HOOK_SECRET"}
+    assert keys_of("worker") == {"HUB_DB_PASSWORD", "SHOP_API_KEY", "SHOP_API_SECRET"}
+
+
+@pytest.fixture
+def make_keys(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("p08_make_keys", HERE / "make_keys.py")
-    make_keys = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(make_keys)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "KEYS", tmp_path / "keys.env")
+    return module
+
+
+def test_old_keys_stay_and_missing_ones_are_added(tmp_path, make_keys):
+    """Los sistemas ya armados usan las claves viejas: cambiarlas los dejaría afuera."""
+    file = tmp_path / "keys.env"
+    file.write_text("# las mías\nDB_PASSWORD=vieja", "utf-8")  # sin fin de línea
+    make_keys.main()
+    after = start.read_keys(file)
+    assert after["DB_PASSWORD"] == "vieja"
+    assert set(after) == names_in((HERE / ".env.example").read_text("utf-8"))
+    assert file.read_text("utf-8").startswith("# las mías\nDB_PASSWORD=vieja\n")
+
+
+def test_a_copy_of_the_example_gets_its_keys(tmp_path, make_keys):
+    """Copiar `.env.example` como `.env` es costumbre: las claves vacías se llenan."""
+    example = (HERE / ".env.example").read_text("utf-8")
+    file = tmp_path / "keys.env"
+    file.write_text(example.replace("DB_PASSWORD=", "DB_PASSWORD=mía", 1), "utf-8")
+    make_keys.main()
+    after = start.read_keys(file)
+    assert set(after) == names_in(example)
+    assert "mía" in after.values()
+
+
+def test_keys_are_random_all_different_and_fit(tmp_path, make_keys, capsys):
     example = (HERE / ".env.example").read_text("utf-8")
     assert not re.findall(r"^\w+=\S+", example, re.MULTILINE)  # el ejemplo no trae ninguna
-    monkeypatch.setattr(make_keys, "KEYS", tmp_path / "keys.env")
     make_keys.main()
     made = (tmp_path / "keys.env").read_text("utf-8")
     values = re.findall(r"^\w+=(.*)$", made, re.MULTILINE)
     assert len(values) == len(names_in(example)) == len(set(values))
     assert all(re.fullmatch(r"[A-Za-z0-9]{32}", value) for value in values)  # WooCommerce: hasta 43
-    with pytest.raises(SystemExit):
-        make_keys.main()  # si ya hay, no las pisa
+    make_keys.main()  # si ya están todas, no hace nada
     assert (tmp_path / "keys.env").read_text("utf-8") == made
     shown = capsys.readouterr().out
     assert shown and not any(value in shown for value in values)

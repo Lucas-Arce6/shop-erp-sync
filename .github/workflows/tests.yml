@@ -12,14 +12,25 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18.7-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-retries 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: "requirements*.txt"
       - run: pip install -r requirements.txt
       - run: ruff check .
       - run: ruff format --check .
       - run: python -m pytest -q
+      # Otra vez los del cuaderno, en la base de verdad: ahí se ve si dos a la vez se pisan.
+      - run: python -m pytest -q
+        env:
+          P08_TEST_DB: postgresql+psycopg://postgres:test@127.0.0.1:5432/postgres
