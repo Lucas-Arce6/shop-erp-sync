@@ -1,4 +1,4 @@
-"""Llevar un pedido de la tienda a Odoo.
+"""Llevar un pedido de la tienda a Odoo, o cancelarlo.
 
 Se puede cortar en cualquier paso y volver a empezar: cada uno se fija primero si ya está hecho. Y si
 Odoo guardó algo pero la respuesta se perdió, el segundo intento no lo repite, porque cada cosa que
@@ -66,6 +66,8 @@ def carry(order: ShopOrder, odoo: OdooClient) -> Crossed:
         raise NeedsPerson("cancelled_in_warehouse", order=sale["name"])
     same = {"address": same_address(delivery, address), "lines": same_lines(sale, lines, odoo)}
     if changed := [what for what, is_same in same.items() if not is_same]:
+        if sale["state"] in NOT_CONFIRMED:  # se cortó por la mitad, y todavía no reservó stock
+            raise NeedsPerson("changed_before_confirming", order=sale["name"], changed=changed)
         raise NeedsPerson("changed_after_loading", order=sale["name"], changed=changed)
     total, currency = Decimal(str(sale["amount_total"])).quantize(CENT), sale["currency_id"][1]
     if abs(total - order.total) > CENT or currency != CURRENCY:
@@ -78,6 +80,25 @@ def carry(order: ShopOrder, odoo: OdooClient) -> Crossed:
     if sale["state"] in NOT_CONFIRMED:
         confirm(sale, order, odoo)
     return Crossed(sale["id"], sale["name"], short_of_stock(sale["id"], products, odoo))
+
+
+def cancel(order_id: int, odoo: OdooClient) -> str | None:
+    """Lo cancela y libera el stock. Devuelve su nombre en Odoo, o `None` si nunca se cargó.
+
+    Odoo deja cancelar un pedido que ya salió, y contesta que está todo bien. Por eso se mira antes, y
+    otra vez después: lo pueden haber despachado justo en el medio.
+    """
+    sales = look_for_sale(order_id, odoo)
+    if not sales:
+        return None
+    [sale] = sales
+    if shipped(sale["id"], odoo):
+        raise NeedsPerson("already_shipped", order=sale["name"])
+    if sale["state"] != "cancel":
+        odoo.call("sale.order", "action_cancel", [sale["id"]])
+        if shipped(sale["id"], odoo):
+            raise NeedsPerson("already_shipped", order=sale["name"])
+    return sale["name"]
 
 
 # --- Los pasos --------------------------------------------------------------------------------
@@ -200,11 +221,11 @@ def same_lines(sale: dict, lines: list[tuple[int, int, Decimal]], odoo: OdooClie
     return sorted(loaded) == sorted(lines)
 
 
-def look_for_sale(order: ShopOrder, odoo: OdooClient) -> list[dict]:
+def look_for_sale(order_id: int, odoo: OdooClient) -> list[dict]:
     return odoo.call(
         "sale.order",
         "search_read",
-        domain=[["shop_key", "=", str(order.id)]],
+        domain=[["shop_key", "=", str(order_id)]],
         fields=["name", "state", "amount_total", "currency_id"],
     )
 
@@ -231,7 +252,7 @@ def find_sale(
     if order.note:
         text = html.escape(order.note, quote=False).replace("\n", "<br>")
         new["note"] = f"<p>Customer note: {text}</p>"
-    return find_or_create(odoo, "sale.order", lambda: look_for_sale(order, odoo), lambda: new)[0]
+    return find_or_create(odoo, "sale.order", lambda: look_for_sale(order.id, odoo), lambda: new)[0]
 
 
 def find_or_create(
@@ -259,9 +280,16 @@ def confirm(sale: dict, order: ShopOrder, odoo: OdooClient) -> None:
     except Refused as error:
         if error.status != 422:
             raise
-        [sale] = look_for_sale(order, odoo)
+        [sale] = look_for_sale(order.id, odoo)
         if sale["state"] in NOT_CONFIRMED:
             raise  # no es que otro lo confirmó antes: la queja es otra
+
+
+def shipped(sale_id: int, odoo: OdooClient) -> bool:
+    """Si algo de este pedido ya salió para el cliente, aunque sea una parte."""
+    gone = [["state", "=", "done"], ["location_dest_usage", "=", "customer"]]
+    domain = [["sale_line_id.order_id", "=", sale_id], *gone]
+    return bool(odoo.call("stock.move", "search_read", domain=domain, fields=["product_id"]))
 
 
 def short_of_stock(sale_id: int, products: dict[str, int], odoo: OdooClient) -> tuple[str, ...]:

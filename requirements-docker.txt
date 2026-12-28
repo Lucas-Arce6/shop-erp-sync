@@ -1,0 +1,6 @@
+# Lo que necesita el hub adentro de Docker, sin las herramientas de desarrollo.
+httpx==0.29.0
+fastapi==0.166.0
+uvicorn==0.56.0
+SQLAlchemy==2.1.10
+psycopg[binary]==3.3.11

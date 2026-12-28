@@ -6,6 +6,6 @@ __pycache__/
 .ruff_cache/
 
 # Las claves del circuito. El ejemplo, vacío, sí va
-.env
+.env*
 !.env.example
 keys/

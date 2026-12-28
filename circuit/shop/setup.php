@@ -1,9 +1,10 @@
 <?php
-// Deja la tienda lista: pesos, envío, formas de pago, productos y la clave del hub.
+// Deja la tienda lista: pesos, envío, formas de pago, productos, la clave del hub y los avisos que le manda.
 // Corre adentro de la tienda con `wp eval-file`, en cada `start.py`. Se puede repetir: la configuración se
 // pone una sola vez, y un producto que ya está no se toca, así que su stock no vuelve al número inicial.
 
 const READY = 'shop_erp_sync_ready';
+const NOTICES_URL = 'http://hub:8090/shop/notices'; // la misma está en hub/shop.py
 // Los dibujos de circuit/shop/pictures, uno por rubro, y lo que dice de cada uno un lector de pantalla.
 const PICTURES = array(
     'tents.png' => 'A green tent in front of two snowy mountains',
@@ -181,11 +182,44 @@ function add_hub_key()
     )), 'guardar la clave del hub');
 }
 
+// Un aviso por cada cosa que le puede pasar a un pedido. Se dan de alta una sola vez: si una persona pausa uno,
+// queda en pausa.
+function add_notices()
+{
+    must(wp_mkdir_p(WPMU_PLUGIN_DIR), 'crear mu-plugins');
+    must(copy('/circuit/shop/hub-notices.php', WPMU_PLUGIN_DIR . '/hub-notices.php'), 'copiar el permiso de los avisos');
+    $secret = must(getenv('SHOP_HOOK_SECRET'), 'leer SHOP_HOOK_SECRET');
+    $made = array();
+    foreach (WC_Data_Store::load('webhook')->search_webhooks(array('limit' => -1)) as $id) {
+        $notice = wc_get_webhook($id);
+        if ($notice->get_delivery_url() !== NOTICES_URL) {
+            continue;
+        }
+        $made[] = $notice->get_topic();
+        if ($notice->get_secret() !== $secret) {
+            $notice->set_secret($secret);
+            $notice->save();
+        }
+    }
+    foreach (array_diff(array('order.created', 'order.updated', 'order.deleted', 'order.restored'), $made) as $topic) {
+        $notice = new WC_Webhook();
+        $notice->set_name("hub: $topic");
+        $notice->set_user_id(must(get_user_by('login', 'admin'), 'encontrar a admin')->ID);
+        $notice->set_topic($topic);
+        $notice->set_secret($secret);
+        $notice->set_delivery_url(NOTICES_URL);
+        $notice->set_api_version('wp_api_v3');
+        $notice->set_status('active');
+        must($notice->save(), "dar de alta el aviso $topic");
+    }
+}
+
 if (get_option(READY) !== 'yes') {
     set_up_shop();
 }
 $added = add_products();
 add_hub_key();
+add_notices();
 // Al ponerles nombre a las direcciones, WordPress olvida las páginas propias de WooCommerce (la de gracias
 // daba 404), y al elegir la portada guarda la lista así. Borrada acá, al final, la rehace completa solo.
 delete_option('rewrite_rules');

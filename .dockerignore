@@ -1,0 +1,6 @@
+# A la caja del hub va solo su programa: ni las claves ni nada más de esta carpeta.
+*
+!hub
+!run_hub.py
+!requirements-docker.txt
+**/__pycache__

@@ -11,7 +11,7 @@ from hub.odoo import OdooClient
 
 def client(answer) -> OdooClient:
     http = httpx.Client(transport=httpx.MockTransport(answer))
-    return OdooClient("http://localhost:8069/", "odoo", "secret-key", http)
+    return OdooClient("http://localhost:8069/", "odoo", lambda: "secret-key", http)
 
 
 def test_what_travels_in_each_call():

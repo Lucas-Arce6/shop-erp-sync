@@ -1,7 +1,7 @@
 """Compra en la tienda como lo haría un cliente: arma el carrito, pone su dirección y paga al recibir.
 
 Usa la API pública de la tienda, la misma que usa su página, así que valen las mismas reglas: no deja
-comprar más de lo que hay. No tiene programa propio: lo usan `cross_order.py --new` y las pruebas.
+comprar más de lo que hay. No tiene programa propio: lo usan `board.py buy` y las pruebas.
 """
 
 from dataclasses import dataclass
