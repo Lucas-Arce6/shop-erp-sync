@@ -116,7 +116,7 @@ left on each side. All 32 pass. In these ten something happens in the warehouse,
 | One unit of three goes out, and later the other two | The order waits, and is completed with the second delivery |
 | Two units go out and the third is given up | The order is not completed, and a person is told which product is missing |
 | An order is cancelled in Odoo, and in another one only its delivery is | A person is told, because both customers already paid. Odoo gives those units back, and the shop does not offer them until that person decides |
-| Odoo is off while six orders come in; it returns, and nine more people buy while the counter sells six units | The shop is read several times per second, and it never offers more than there is. At the end the count is right for all 60 products |
+| Odoo is off while six orders come in; it returns, and nine more people buy while the counter sells six units | The shop is read again and again, about twice per second, and it never offers more than there is. At the end the count is right for all 60 products |
 | With no notice at all: a second order is typed in by hand, another is deleted for good, and a product exists only in Odoo | The check of the night finds those three, and nothing else |
 | Odoo is off for a while, and then three orders ask for a product that it does not know | Two emails for the outage and one for the three orders |
 
