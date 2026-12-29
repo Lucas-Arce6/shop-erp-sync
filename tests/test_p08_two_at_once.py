@@ -131,6 +131,22 @@ def test_a_stage_2_notebook_keeps_everything(notebook, clock):
     assert sorted(shape(opened[0].engine)) == sorted(shape(notebook_from_zero(clock).engine))
 
 
+def test_a_stage_4_notebook_keeps_everything(notebook, clock):
+    """Le falta una sola columna: la de qué se compró."""
+    notebook.notice(42, "order.created", "TNT-101")
+    with notebook.take() as job:
+        job.done(LOADED)
+    with notebook.engine.begin() as connection:
+        connection.execute(text("ALTER TABLE orders DROP COLUMN item"))
+    with ThreadPoolExecutor(2) as pool:
+        opened = list(pool.map(lambda _: Notebook(URL, clock), range(2)))
+    [row] = opened[0].board()["orders"]
+    assert (row["order"], row["sale"], row["item"]) == (42, "S00007", None)
+    opened[1].notice(43, "order.created", "SPK-001")
+    assert opened[0].board()["orders"][0]["item"] == "SPK-001"
+    assert sorted(shape(opened[0].engine)) == sorted(shape(notebook_from_zero(clock).engine))
+
+
 def notebook_from_zero(clock) -> Notebook:
     engine = create_engine(URL)
     Base.metadata.drop_all(engine)

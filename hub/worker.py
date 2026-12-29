@@ -23,6 +23,7 @@ from hub.odoo import OdooClient
 from hub.orders import NeedsPerson, cancel, carry, look_for_sale, ready
 from hub.shop import ShopClient, ShopOrder
 from hub.sweep import sweep
+from hub.words import LANGUAGES
 
 log = logging.getLogger("hub")
 GONE = "trash"  # en la papelera, o borrado del todo: para el hub es lo mismo
@@ -45,7 +46,7 @@ ERROR_LENGTH = 300
 
 @dataclass(frozen=True)
 class Config:
-    """Los tiempos, en segundos (`first_days`, en días)."""
+    """Los tiempos, en segundos (`first_days`, en días), y en qué idioma se escribe a una persona."""
 
     sweep: float = 300  # cada cuánto se repasa la tienda
     margin: float = 600  # cuánto antes del último repaso empieza el siguiente
@@ -67,6 +68,12 @@ class Config:
         43200,
     )  # casi un día en total
     beat: float = 10  # cada cuánto avisa que está vivo
+    lang: str = "es"  # el de los mails
+    page: str = "http://localhost:8090"  # dónde se ve el tablero: va en los mails
+
+    def __post_init__(self) -> None:
+        if self.lang not in LANGUAGES:
+            raise ValueError(f"HUB_LANG tiene que ser {' o '.join(LANGUAGES)}, y no {self.lang}")
 
 
 def mark(order: ShopOrder | None) -> str:
@@ -85,7 +92,8 @@ def visit(job: Job, shop: ShopClient, odoo: OdooClient) -> Visit:
     """Deja a Odoo como dice la tienda, o explica por qué lo tiene que mirar una persona."""
     order = read(job.order_id, shop)
     status, now = order.status if order else GONE, mark(order)
-    job.saw(status, order.modified if order else None, now)
+    item = order.lines[0].sku if order and order.lines else None
+    job.saw(status, order.modified if order else None, now, item)
     if job.state == "by_hand":  # lo resolvió una persona: no se toca más
         if now == job.closed_mark:
             return Visit("by_hand")

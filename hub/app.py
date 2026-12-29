@@ -1,12 +1,13 @@
 """La ventanilla: recibe los avisos de la tienda, los anota y contesta en el acto.
 
 - De la tienda: `POST /shop/notices`. Tiene que venir firmado con el secreto que comparten.
-- De la persona, desde esta compu: `GET /api/board`, `POST /api/orders/{id}/again` y `/close`,
-  `POST /api/products/{code}/close` y `POST /api/check`.
+- De la persona, desde esta compu: `GET /`, la página, que usa `GET /api/board`,
+  `POST /api/orders/{id}/again` y `/close`, y `POST /api/products/{code}/close`. Y `POST /api/check`.
 - `GET /healthz`, para saber si anda.
 
-El pedido lo mira después el que trabaja (`worker.py`). Del aviso se usa solo el número: cómo está el
-pedido se le pregunta a la tienda. Por eso repetir un aviso viejo no engaña a nadie.
+El pedido lo mira después el que trabaja (`worker.py`). Del aviso se usa el número, y el código de lo
+que se compró, solo para mostrarlo mientras espera: cómo está el pedido se le pregunta a la tienda. Por eso
+repetir un aviso viejo no engaña a nadie.
 """
 
 import base64
@@ -15,38 +16,53 @@ import hmac
 import json
 import re
 from collections.abc import Sequence
+from pathlib import Path as FilePath
 from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Path, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 from sqlalchemy.exc import DBAPIError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from hub.notebook import ByHand, Notebook
+from hub.screen import screen
+from hub.words import plain
 
 MAX_BODY = 1_000_000  # un aviso pesa 4 KB
 MAX_ID = 2**31 - 1
+MAX_CODE = 200
 HOSTS = ("127.0.0.1", "localhost", "hub")  # "hub" es el nombre con que lo llama la tienda
+RULES = "default-src 'none'; frame-ancestors 'none'"
+# La página usa solo sus archivos y habla solo con el hub: ni los códigos ni los nombres que escribió un
+# cliente pueden traer algo de afuera.
+PAGE_RULES = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self';"
+    " connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+PAGE = FilePath(__file__).parent.parent / "web" / "dist"
+KEPT = "public, max-age=31536000, immutable"
 TEST_MESSAGE = re.compile(rb"webhook_id=\d+")
 
 
-def printable(text: str) -> str:
-    if not text.isprintable():
-        raise ValueError("only printable characters, in one line")
-    return text
+def one_line(text: str) -> str:
+    """Lo que se pega de una planilla trae tabulaciones y espacios raros: se acomoda, no se rechaza."""
+    if not (clean := plain(text)):
+        raise ValueError("nothing to read")
+    return clean
 
 
 Limits = StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
 OrderId = Annotated[int, Path(ge=1, le=MAX_ID)]
-Code = Annotated[str, Path(max_length=200)]
+Code = Annotated[str, Path(max_length=MAX_CODE)]
 
 
 class Closing(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    note: Annotated[str, Limits, AfterValidator(printable)]
+    note: Annotated[str, Limits, AfterValidator(one_line)]
 
 
 class Retry(BaseModel):
@@ -60,15 +76,26 @@ def signed(body: bytes, signature: str, secret: str) -> bool:
     return hmac.compare_digest(good, signature.encode())
 
 
-def order_number(body: bytes) -> int | None:
+def read_notice(body: bytes) -> tuple[int, str | None] | None:
+    """De qué pedido habla un aviso, y el código de lo primero que se compró, si se entiende."""
     try:
-        number = json.loads(body)["id"]
+        order = json.loads(body)
+        number = order["id"]
     except (ValueError, KeyError, TypeError):
         return None
-    return number if type(number) is int and 1 <= number <= MAX_ID else None
+    if type(number) is not int or not 1 <= number <= MAX_ID:
+        return None
+    try:
+        item = order["line_items"][0]["sku"]
+    except (KeyError, IndexError, TypeError):
+        return number, None
+    good = isinstance(item, str) and item.isprintable() and 0 < len(item) <= MAX_CODE
+    return number, item if good else None
 
 
-def create_app(notebook: Notebook, secret: str, hosts: Sequence[str] = HOSTS) -> FastAPI:
+def create_app(
+    notebook: Notebook, secret: str, hosts: Sequence[str] = HOSTS, page: FilePath = PAGE
+) -> FastAPI:
     if len(secret) < 20:
         raise ValueError(
             "el secreto de los avisos es muy corto: hay que generarlo con make_keys.py"
@@ -89,8 +116,12 @@ def create_app(notebook: Notebook, secret: str, hosts: Sequence[str] = HOSTS) ->
             return JSONResponse({"detail": "other_site"}, 403)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
-        response.headers["Cache-Control"] = "no-store"
+        path = request.url.path
+        ours = not path.startswith(("/api/", "/shop/"))
+        response.headers["Content-Security-Policy"] = PAGE_RULES if ours else RULES
+        # El nombre de estos archivos cambia cuando cambia lo que tienen adentro.
+        kept = path.startswith("/assets/") and response.status_code == 200
+        response.headers["Cache-Control"] = KEPT if kept else "no-store"
         return response
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(hosts))
@@ -108,16 +139,17 @@ def create_app(notebook: Notebook, secret: str, hosts: Sequence[str] = HOSTS) ->
             return {"noted": False}  # la prueba que hace la tienda al dar de alta un aviso
         if not signed(body, signature, secret):
             raise HTTPException(401, "not_signed")
-        order_id = order_number(body)
-        if order_id is None:
+        notice = read_notice(body)
+        if notice is None:
             raise HTTPException(400, "no_order")
+        order_id, item = notice
         topic = request.headers.get("x-wc-webhook-topic", "")[:60]
-        await run_in_threadpool(notebook.notice, order_id, topic)
+        await run_in_threadpool(notebook.notice, order_id, topic, item)
         return {"noted": True}
 
     @app.get("/api/board")
     def board() -> dict:
-        return notebook.board()
+        return screen(notebook.board())
 
     @app.post("/api/orders/{order_id}/again")
     def again(order_id: OrderId, asked: Retry | None = None) -> dict:
@@ -152,5 +184,8 @@ def create_app(notebook: Notebook, secret: str, hosts: Sequence[str] = HOSTS) ->
     @app.get("/healthz")
     def healthz() -> dict:
         return {"down": sorted(notebook.systems_down())}
+
+    if page.is_dir():  # se arma con Node (ver Dockerfile): sin ella, lo demás anda igual
+        app.mount("/", StaticFiles(directory=page, html=True), name="page")
 
     return app

@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import random
+import re
 import threading
 import time
 from collections import Counter
@@ -524,6 +525,21 @@ def locked_doors(c: Circuit) -> None:
 
 
 # --- El hub, solo ----------------------------------------------------------------------------
+
+
+@part
+def the_page(c: Circuit) -> None:
+    """La página abre con todos sus archivos, y el tablero dice qué se acaba de comprar."""
+    page = c.http.get(f"{hub_url()}/")
+    files = re.findall(r'(?:src|href)="(/assets/[^"]+)"', page.text)
+    expect(page.status_code == 200 and files, f"contesta {page.status_code}, con {files}")
+    missing = [file for file in files if c.http.get(f"{hub_url()}{file}").status_code != 200]
+    expect(not missing, f"le falta {missing}")
+    order = c.buy({"SLP-205": 1})
+    board = c.settled({order.id: "loaded"}, "llegó", 30)
+    [row] = [row for row in board["orders"] if row["order"] == order.id]
+    expect(row["item"] == "SLP-205", f"dice que se compró {row['item']}")
+    expect(row["noted"], "no dice cuándo")
 
 
 @part

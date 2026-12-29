@@ -34,3 +34,20 @@ jobs:
       - run: python -m pytest -q
         env:
           P08_TEST_DB: postgresql+psycopg://postgres:test@127.0.0.1:5432/postgres
+
+  page:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.13"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm run build:demo

@@ -5,10 +5,15 @@ when one of them is down. Everything runs on one computer, at no cost and with n
 
 By **Lucas Arce** · [LinkedIn](https://www.linkedin.com/in/arce-lucas) · [Resumen en español](#resumen-en-español)
 
-> **Work in progress: stage 4 of 6.** Today every order of the shop reaches the warehouse by itself, once, and the stock,
-> the prices and the shipments come back. After an outage it catches up alone. In [the exam](#the-exam), three days of
-> sales with the same failures for everyone, it lost none of 594 orders. Two simple connectors lost 411 and 301.
-> [What is missing](#what-is-missing) is at the end.
+> **Work in progress: stage 5 of 6.** Every order of the shop reaches the warehouse by itself, once, and the stock,
+> the prices and the shipments come back. After an outage it catches up alone, and a page shows it all as it
+> happens. In [the exam](#the-exam), three days of sales with the same failures for everyone, it lost none of 594
+> orders. Two simple connectors lost 411 and 301. [What is missing](#what-is-missing) is at the end.
+
+![The page in the middle of an outage: the shop on the left, the warehouse dark and down on the right, and between them the purchases that wait, each with its picture and number. Below, a timeline of the recording](docs/media/page.png)
+
+*Odoo is off and people keep buying. Each picture in the middle is a purchase that waits, written down.
+[How to see it move](#watch-it).*
 
 ![The shop, with a backpack, a folding chair and a folding knife in the first row, and a green notice saying that it is a demo of a made-up company](docs/media/shop.png)
 
@@ -18,8 +23,8 @@ By **Lucas Arce** · [LinkedIn](https://www.linkedin.com/in/arce-lucas) · [Resu
 
 *An order from the shop, seconds later, in the warehouse program.*
 
-Python, FastAPI, SQLAlchemy and httpx · WooCommerce (webhooks, REST and Store APIs) · Odoo 20 Community (JSON-2 API) ·
-PostgreSQL and MariaDB · Docker Compose · GitHub Actions.
+Python, FastAPI, SQLAlchemy and httpx · React, TypeScript and Vite · WooCommerce (webhooks, REST and Store APIs) ·
+Odoo 20 Community (JSON-2 API) · PostgreSQL and MariaDB · Docker Compose · GitHub Actions.
 
 ## What happens to an order
 
@@ -36,9 +41,9 @@ flowchart LR
     work -->|does not add up: an email| person([A person])
 ```
 
-The shop's notice says which order changed, and nothing else in it is used. The receiver checks its signature, writes
-the number down and answers. The worker takes it from there, always with the order as it is in the shop at that moment.
-So a notice that arrives twice, late or out of order does no harm.
+The shop's notice says which order changed. The receiver checks its signature, writes the number down and answers. It
+also keeps the code of the first product, only to draw it on the page. The worker takes it from there, always with the
+order as it is in the shop at that moment. So a notice that arrives twice, late or out of order does no harm.
 
 1. **It is translated.** The hub reads the order and works out the price of each unit in decimals, never in floating
    point. Something it cannot translate exactly, like a coupon or a refund, goes to a person instead.
@@ -103,10 +108,36 @@ looks again, and carries on with what the first one created.
 This is also what makes it safe to start over. If Odoo saved the order and the answer got lost on the way, the next
 attempt finds it.
 
+## Watch it
+
+The hub has a page, in English and Spanish, that asks it how things are every two seconds. Each purchase is a ticket that
+goes from the shop to the warehouse. The headline says the most important thing in one sentence, and red means one thing
+only: a person is needed.
+
+- **What needs a person** has a card with two buttons. "Try again" sends the order back to the queue, for example after
+  adding the missing product in Odoo. "I solved it by hand" asks how, writes it in the history, and leaves the order alone.
+- **If the hub itself stops answering**, the page says so and for how long, keeps the last thing it knew, and lets you press
+  nothing. A page that kept saying "all good" would be worse than none.
+- **What a customer writes is shown as text, never run.** The page loads only its own files and talks only to the hub.
+
+**The demo is the same page playing a recording**, with no server behind. [`record_demo.py`](record_demo.py) builds a shop,
+an Odoo and a hub of its own, buys, turns Odoo off for three minutes while fourteen more people buy, turns it on, and saves
+what the hub answered each time something changed. Then it compares the shop with Odoo, the way
+[the exam](#the-exam) does. If a single order were lost or repeated, it would not save the recording. A timeline lets you
+go back and forth.
+
+To open it you need Node 26, and nothing else has to be running:
+
+```bash
+cd web
+npm ci
+npm run demo
+```
+
 ### What was tested for real
 
 [`try_circuit.py`](try_circuit.py) builds a second shop, warehouse and hub, buys, breaks things, and looks at what is
-left on each side. All 32 pass. In these ten something happens in the warehouse, and the shop has to find out:
+left on each side. All 33 pass. In these ten something happens in the warehouse, and the shop has to find out:
 
 | What happens | What is left |
 |---|---|
@@ -120,10 +151,11 @@ left on each side. All 32 pass. In these ten something happens in the warehouse,
 | With no notice at all: a second order is typed in by hand, another is deleted for good, and a product exists only in Odoo | The check of the night finds those three, and nothing else |
 | Odoo is off for a while, and then three orders ask for a product that it does not know | Two emails for the outage and one for the three orders |
 
-In these twelve the way is from the shop to the warehouse, and the hub works alone:
+In these thirteen the way is from the shop to the warehouse, and the hub works alone:
 
 | What happens | What is left |
 |---|---|
+| Somebody opens the page, and somebody else buys | The page opens with all its files, and the board says what was bought |
 | Somebody buys | The order is in Odoo in seconds, confirmed, and the free stock goes down |
 | Odoo is off, six people buy and one of them cancels | Five orders, in the order they were bought. No try was spent, and nobody was bothered |
 | Both databases go off at the same time | Everything goes in when they come back |
@@ -266,8 +298,9 @@ python start.py         # builds everything, in about two and a half minutes
 
 If it is cut halfway, run `start.py` again: it carries on from where it was. A database cut in its very first start
 does not recover: `docker compose down -v` deletes everything and lets you begin again. Then buy something in the
-[shop](http://localhost:8080), paying on delivery, and look for it in Odoo. The board says what happened to each order,
-in Spanish for now:
+[shop](http://localhost:8080), paying on delivery, and watch it arrive on [the page](http://localhost:8090).
+
+There is a board for the terminal too, in Spanish. It can also make things happen:
 
 ```bash
 python board.py --watch          # what is waiting, what went in, what needs a person
@@ -284,11 +317,14 @@ and keep the orders.
 
 | | Where | Who |
 |---|---|---|
+| The page | [localhost:8090](http://localhost:8090) | nobody: it is open |
 | The shop | [localhost:8080](http://localhost:8080) | nobody: it is open. `/wp-admin` is `admin`, with `SHOP_ADMIN_PASSWORD` from `.env` |
 | The warehouse, in Odoo | [localhost:8069](http://localhost:8069) | `admin`, with `WAREHOUSE_ADMIN_PASSWORD` from `.env` |
 | The emails | [localhost:8025](http://localhost:8025) | nobody: it is open, and nothing leaves from there |
 
-Everything listens on this computer only, and neither the board nor the mailbox has a password: whoever uses the computer
+The emails are in Spanish. With `HUB_LANG=en` in `.env`, they are in English.
+
+Everything listens on this computer only, and neither the page nor the mailbox has a password: whoever uses the computer
 can see them. `docker compose down` turns it off and keeps the data; with `-v` it also deletes it.
 
 The tests need no Docker, and take about two minutes. The ones with the real programs take about seventeen:
@@ -296,6 +332,7 @@ The tests need no Docker, and take about two minutes. The ones with the real pro
 ```bash
 python -m pytest -q
 python try_circuit.py
+npm test --prefix web             # the page, after npm ci
 ```
 
 To see the exam, with circuits of its own that are deleted at the end:
@@ -336,10 +373,7 @@ python run_exam.py practice --seed 1              # a whole day with the three: 
 
 ## What is missing
 
-The next stages:
-
-5. A page to see it working, and a recorded demo of an outage, in English and Spanish.
-6. Publishing it.
+The last stage is publishing it, with the demo online.
 
 An order changed in the shop after it was loaded goes to a person: the hub does not edit it in Odoo. If only the
 customer's note or email changes after loading, nobody is told. The billing address is left out when it is not the
@@ -354,11 +388,12 @@ It is not a product: it has no users or passwords of its own, and it moves no mo
 ## Credits
 
 [WooCommerce](https://woocommerce.com) and [WordPress](https://wordpress.org) (GPL) ·
-[Odoo Community](https://github.com/odoo/odoo) (LGPL 3) · [Mailpit](https://mailpit.axllent.org) (MIT). The drawings are from this project, and the code is
+[Odoo Community](https://github.com/odoo/odoo) (LGPL 3) · [Mailpit](https://mailpit.axllent.org) (MIT) ·
+[React](https://react.dev) (MIT) · [Archivo](https://github.com/Omnibus-Type/Archivo), the typeface (OFL 1.1). The drawings are from this project, and the code is
 [MIT](LICENSE). Not affiliated with any of them. Built with [Claude Code](https://claude.com/claude-code): I direct,
 review the results and decide; Claude writes the code. The [design](docs/diseno.md) and the
-plans of [stage 1](docs/plan-etapa-1.md), [stage 2](docs/plan-etapa-2.md), [stage 3](docs/plan-etapa-3.md) and
-[stage 4](docs/plan-etapa-4.md) are in Spanish.
+plans of [stage 1](docs/plan-etapa-1.md), [stage 2](docs/plan-etapa-2.md), [stage 3](docs/plan-etapa-3.md),
+[stage 4](docs/plan-etapa-4.md) and [stage 5](docs/plan-etapa-5.md) are in Spanish.
 
 ## Resumen en español
 
@@ -366,7 +401,7 @@ Una empresa vende por internet con un programa (WooCommerce) y maneja el depósi
 mantiene de acuerdo, aunque uno se caiga. Corre todo en una sola compu, con programas libres, sin pagar y sin cuentas.
 La empresa, Cerro Tacuara, es inventada.
 
-- **Hoy (etapa 4 de 6):** cada compra llega sola al depósito en segundos, con el cliente, la dirección y el stock
+- **Hoy (etapa 5 de 6):** cada compra llega sola al depósito en segundos, con el cliente, la dirección y el stock
   reservado. Si se cancela en la tienda, se cancela en Odoo. Y a la vuelta, en menos de 30 segundos la tienda muestra el
   stock y el precio de Odoo, y da por completado lo que se despachó.
 - **Quién manda:** la tienda dice qué se vendió, y el depósito, todo lo demás. A la tienda se le manda la diferencia
@@ -391,4 +426,7 @@ La empresa, Cerro Tacuara, es inventada.
   había, contra 30 y 29 de los otros. Y para ponerse al día tardó más de seis minutos.
 - **Lo que el examen no dice:** cuántos pedidos perdería una empresa. Son las fallas de meses metidas en ocho minutos. Y los
   conectores simples se escribieron para esta prueba: no son un producto de nadie.
-- **Lo que falta:** una página con una demo online en los dos idiomas.
+- **Se ve en una página**, en castellano y en inglés: cada compra es una ficha que pasa de la tienda al depósito, y lo rojo
+  es solo lo que necesita una persona. La demo es la misma página con la grabación de un corte de verdad, y se abre sin
+  prender nada más.
+- **Lo que falta:** publicarlo, con la demo online.
