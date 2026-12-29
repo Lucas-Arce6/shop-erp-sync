@@ -55,6 +55,12 @@ def key_expires(file: Path = KEY) -> date | None:
         return None
 
 
+def warehouse(http: httpx.Client) -> OdooClient:
+    """El depósito. El examen de fallas lo pone del otro lado de un intermediario (ver `exam/`)."""
+    url = os.environ.get("WAREHOUSE_URL") or "http://warehouse:8069"
+    return OdooClient(url, "odoo", warehouse_key, http)
+
+
 def receive() -> None:
     app = create_app(open_notebook(), os.environ["SHOP_HOOK_SECRET"])
     # Adentro de la caja hay que escuchar en 0.0.0.0. Quién llega desde afuera lo decide compose.yaml.
@@ -65,7 +71,7 @@ def work() -> Never:
     env, http = os.environ, httpx.Client()
     key, secret = env["SHOP_API_KEY"], env["SHOP_API_SECRET"]
     shop = ShopClient("http://shop", env["SHOP_PUBLIC_URL"], key, secret, http)
-    odoo = OdooClient("http://warehouse:8069", "odoo", warehouse_key, http)
+    odoo = warehouse(http)
     config = Config(
         sweep=float(env.get("SWEEP_SECONDS") or Config.sweep),
         tell_after=float(env.get("TELL_AFTER_SECONDS") or Config.tell_after),

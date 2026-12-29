@@ -1,0 +1,88 @@
+# Lo que el examen de fallas le agrega al circuito de siempre (`compose.yaml`). Lo usa run_exam.py.
+#
+# La tienda le avisa solo a quien se llama `hub`. Acá ese nombre lo tiene el cable, y del otro lado va el
+# conector que se está midiendo: `simple`, o el hub de siempre con sus dos programas, `receiver` y `carrier`.
+# Los tres llegan a Odoo por el cable. Las carpetas se cuentan desde la del otro archivo.
+
+services:
+  wire:
+    image: shop-erp-sync-hub
+    build: .
+    restart: unless-stopped
+    init: true
+    command: ["python", "-m", "exam.wire"]
+    environment:
+      CONNECTOR_URL: ${CONNECTOR_URL:-http://simple:8090}
+      EXAM_SEED: ${EXAM_SEED:-1}
+      EXAM_CALM: ${EXAM_CALM:-}
+      EXAM_SHORT: ${EXAM_SHORT:-}
+    volumes:
+      - ./exam:/app/exam:ro
+      - ./buy.py:/app/buy.py:ro
+    networks: {default: {aliases: [hub]}}
+    ports: ["127.0.0.1:${HUB_PORT:-8090}:8090"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8090/control/armed')"]
+      interval: 2s
+      retries: 30
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  simple:  # el directo y, con RETRIES, el directo con reintentos
+    image: shop-erp-sync-hub
+    restart: unless-stopped
+    init: true
+    command: ["python", "-m", "exam.simple"]
+    environment:
+      SHOP_API_KEY: ${SHOP_API_KEY}
+      SHOP_API_SECRET: ${SHOP_API_SECRET}
+      SHOP_HOOK_SECRET: ${SHOP_HOOK_SECRET}
+      SHOP_PUBLIC_URL: http://localhost:${SHOP_PORT:-8080}
+      WAREHOUSE_URL: http://wire:8090
+      RETRIES: ${RETRIES:-}
+      WHOLE_JOB: ${WHOLE_JOB:-}
+    volumes:
+      - ./exam:/app/exam:ro
+      - ./buy.py:/app/buy.py:ro
+      - ./keys/${COMPOSE_PROJECT_NAME}:/keys:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8090), 2)"]
+      interval: 2s
+      retries: 30
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  receiver:  # el `hub` de siempre, con otro nombre
+    image: shop-erp-sync-hub
+    restart: unless-stopped
+    init: true
+    command: ["python", "run_hub.py", "receive"]
+    environment:
+      HUB_DB_PASSWORD: ${HUB_DB_PASSWORD}
+      SHOP_HOOK_SECRET: ${SHOP_HOOK_SECRET}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8090/healthz')"]
+      interval: 2s
+      retries: 30
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  carrier:  # el `worker` de siempre, con sus tiempos de fábrica y Odoo del otro lado del cable
+    image: shop-erp-sync-hub
+    restart: unless-stopped
+    init: true
+    command: ["python", "run_hub.py", "work"]
+    environment:
+      HUB_DB_PASSWORD: ${HUB_DB_PASSWORD}
+      SHOP_API_KEY: ${SHOP_API_KEY}
+      SHOP_API_SECRET: ${SHOP_API_SECRET}
+      SHOP_PUBLIC_URL: http://localhost:${SHOP_PORT:-8080}
+      WAREHOUSE_URL: http://wire:8090
+    volumes:
+      - ./keys/${COMPOSE_PROJECT_NAME}:/keys:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

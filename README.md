@@ -5,9 +5,10 @@ when one of them is down. Everything runs on one computer, at no cost and with n
 
 By **Lucas Arce** · [LinkedIn](https://www.linkedin.com/in/arce-lucas) · [Resumen en español](#resumen-en-español)
 
-> **Work in progress: stage 3 of 6.** Today every order of the shop reaches the warehouse by itself, once, and the stock,
-> the prices and the shipments come back. After an outage it catches up alone. [What is missing](#what-is-missing) is at
-> the end.
+> **Work in progress: stage 4 of 6.** Today every order of the shop reaches the warehouse by itself, once, and the stock,
+> the prices and the shipments come back. After an outage it catches up alone. In [the exam](#the-exam), three days of
+> sales with the same failures for everyone, it lost none of 594 orders. Two simple connectors lost 411 and 301.
+> [What is missing](#what-is-missing) is at the end.
 
 ![The shop, with a backpack, a folding chair and a folding knife in the first row, and a green notice saying that it is a demo of a made-up company](docs/media/shop.png)
 
@@ -164,6 +165,95 @@ To check that the tests notice, five things were broken on purpose, one at a tim
 The live run did not notice the last one: the hub reads and writes within milliseconds, and no purchase fell in between.
 The quick tests did, because they put a purchase exactly there.
 
+## The exam
+
+Is all this worth it? The usual way to connect two programs is much shorter: the shop sends a notice, and a small program
+loads the order. So the hub was measured against two of those, with the same days of sales and the same failures.
+
+- **Direct** loads the order while the shop waits. If something fails, it answers that it failed.
+- **Direct with retries** tries each step that fails three times, one second apart. That is the "Retry on fail" of the
+  visual automation tools.
+
+They were written for this exam, as well as possible without the three things that make the hub longer: a notebook, a key
+that Odoo refuses to repeat, and a round of the shop every five minutes to find what nobody told it. They translate the
+orders with the same code as the hub, look before they create, finish an order that was left halfway, and copy the stock,
+the prices and the shipments every 15 seconds.
+
+Each day has 200 purchases in eight minutes, 25 sales at the counter, cancellations and shipments. Meanwhile:
+
+- the connector is killed twice, right after Odoo saves an order and before the connector knows;
+- Odoo is off for three minutes;
+- the shop's notices are off for three minutes, until a person sees it;
+- one answer in twenty gets lost after Odoo saved something, and some notices arrive twice or late.
+
+Each connector has its own shop and its own Odoo, built from zero, and the three run at the same time. When the sales end
+they have seven more minutes to catch up. Then the shop and Odoo are compared completely, and nobody asks the connector.
+
+**Three days with failures, added up:**
+
+| Connector | Orders | Lost | Duplicated | Wrong total | Wrong status | Products with wrong stock | Units oversold | Back in agreement after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct | 599 | 411 | 1 | 0 | 17 | 163 | 30 | never in 3 of 3 |
+| Direct with retries | 597 | 301 | 13 | 0 | 16 | 152 | 29 | never in 3 of 3 |
+| **This hub** | 594 | 0 | 0 | 0 | 0 | 1 | 5 | never in 1 of 3 |
+
+**Recovering takes the hub a while.** On the two days that it reached agreement, it needed 6 minutes and 11 seconds, and 6
+minutes and 26 seconds, after the last purchase. It only heard of the orders bought without notices in its next round of the
+shop, and their shipments came after that.
+
+**On a day without failures the three are equal**: 200 orders each, all of them right, and in agreement nine seconds after
+the last purchase. The simple ones are not badly made. What they cannot do is recover. The orders are not exactly 200 per
+day because some buyers found everything sold out and left.
+
+### Why the simple ones lose orders
+
+- **Of the 712 lost orders, 599 were bought while the shop was not sending notices.** In 359 of them, because the exam had
+  turned the notices off. The other 240 are from before that: when Odoo is off the simple ones answer that they failed, and
+  after more than five failures in a row WooCommerce stops telling them anything. The hub answers "written down" even with
+  Odoo off. When it is the hub that is dead, WooCommerce gives up on it too. That happened on two of the days, and it turned
+  the notices on again as it started, five seconds later.
+- **Another 84 were bought while Odoo was off**, or a few seconds before. Three tries in a few seconds do not outlast three
+  minutes.
+- **The other 29** came when the connector had just been killed or the notices were being turned off, and one lost two
+  answers in a row.
+- **Trying again is what duplicates.** In the 13 repeated orders of the second connector, Odoo had saved the order and the
+  answer got lost. The step was tried again, and Odoo saved it again. In the hub the same thing happens, and the database
+  says no.
+
+### What the hub got wrong
+
+**One product, on one of the three days.** The shop showed 2 units and there were 3. The hub shows what Odoo says is free,
+and the likely cause is in Odoo: if it confirms an order while another delivery of the same product goes out, one unit can
+stay set aside for nobody. Reproduced apart, there were 26 units in the warehouse, no order was waiting for any, and Odoo
+said that 25 were free. Odoo cleans this up once a day, and the hub showed the right number less than 20 seconds later. It
+is not proven for that day, because its circuit was already deleted when I went to look.
+
+**And five units were sold that were not there.** Two people can buy the last one before each side hears about the other,
+and no connector can avoid that. The simple ones sold 30 and 29: Odoo never heard of the orders they lost, so the shop kept
+offering what it had already sold.
+
+### What the exam does not say
+
+- **It is not how many orders a company would lose.** These are the failures of months packed into eight minutes. It says
+  what is left after each of them, not how often they come.
+- **It is not a comparison with a product.** Somebody could add to the simple ones a notebook, a round of the shop and a
+  key. That is a hub.
+- **Three minutes is a kind person.** If nobody sees that the notices are off, the simple ones lose everything until
+  somebody does. The hub turns them on in its round, but in the exam it never had to: on the three days the person came
+  first.
+- Trying the whole job again, and not each step, looks again before creating. In a practice day it duplicated nothing, and
+  still lost 65 orders of 200.
+- A customer who was created twice is not counted, and it happens to the simple ones.
+
+The rules were fixed before: which days, what is counted, and that the result stays whatever it is. The practice days
+were others. The first attempt stopped by itself after the day without failures, because of a mistake in the check that the
+code had not changed. Nobody looked at its numbers, and it started again from the beginning. No run was discarded. To see if
+the exam notices a bad hub, two were broken on purpose: without its round of the shop it lost 149 orders of 200, and without
+looking or key it duplicated 9 of 20.
+
+Every order that ended up wrong, with what was broken at that moment, is in
+[`exam/results/final.json`](exam/results/final.json).
+
 ## Run it
 
 It needs Docker with 1.5 GB of free memory, and Python 3.13. The first time it downloads more than 1 GB. From this folder:
@@ -208,6 +298,14 @@ python -m pytest -q
 python try_circuit.py
 ```
 
+To see the exam, with circuits of its own that are deleted at the end:
+
+```bash
+python run_exam.py table                          # the result, without running anything
+python run_exam.py practice --short --only hub    # 20 purchases, about five minutes
+python run_exam.py practice --seed 1              # a whole day with the three: 20 minutes, and three times the memory
+```
+
 ## Found along the way
 
 - **Odoo's new JSON-2 API works in the free edition.** The documentation says that external access is for the paid
@@ -229,6 +327,10 @@ python try_circuit.py
   deliveries before and after asking.
 - **WooCommerce does not take a password over plain HTTP.** Each request has to be signed (OAuth 1.0a) with the address
   that the shop believes it has, not the one used to reach it.
+- **WooCommerce can turn a notice back on by accident.** When a delivery ends, it saves the whole notice again, with the
+  status that it had when the delivery began. If somebody turned it off in between, that is lost.
+- **Odoo can set aside a unit for nobody**, when it confirms and ships the same product at the same time. It is the
+  product that [the exam](#what-the-hub-got-wrong) found.
 - **On Windows, `localhost` cost two seconds per connection.** It tries IPv6 first, and Docker does not answer there. One
   order took 28 seconds; through `127.0.0.1` it takes 2.
 
@@ -236,7 +338,6 @@ python try_circuit.py
 
 The next stages:
 
-4. An exam: the same failures for this hub and for two simple connectors, counting what each one loses or repeats.
 5. A page to see it working, and a recorded demo of an outage, in English and Spanish.
 6. Publishing it.
 
@@ -256,8 +357,8 @@ It is not a product: it has no users or passwords of its own, and it moves no mo
 [Odoo Community](https://github.com/odoo/odoo) (LGPL 3) · [Mailpit](https://mailpit.axllent.org) (MIT). The drawings are from this project, and the code is
 [MIT](LICENSE). Not affiliated with any of them. Built with [Claude Code](https://claude.com/claude-code): I direct,
 review the results and decide; Claude writes the code. The [design](docs/diseno.md) and the
-plans of [stage 1](docs/plan-etapa-1.md), [stage 2](docs/plan-etapa-2.md) and [stage 3](docs/plan-etapa-3.md) are in
-Spanish.
+plans of [stage 1](docs/plan-etapa-1.md), [stage 2](docs/plan-etapa-2.md), [stage 3](docs/plan-etapa-3.md) and
+[stage 4](docs/plan-etapa-4.md) are in Spanish.
 
 ## Resumen en español
 
@@ -265,7 +366,7 @@ Una empresa vende por internet con un programa (WooCommerce) y maneja el depósi
 mantiene de acuerdo, aunque uno se caiga. Corre todo en una sola compu, con programas libres, sin pagar y sin cuentas.
 La empresa, Cerro Tacuara, es inventada.
 
-- **Hoy (etapa 3 de 6):** cada compra llega sola al depósito en segundos, con el cliente, la dirección y el stock
+- **Hoy (etapa 4 de 6):** cada compra llega sola al depósito en segundos, con el cliente, la dirección y el stock
   reservado. Si se cancela en la tienda, se cancela en Odoo. Y a la vuelta, en menos de 30 segundos la tienda muestra el
   stock y el precio de Odoo, y da por completado lo que se despachó.
 - **Quién manda:** la tienda dice qué se vendió, y el depósito, todo lo demás. A la tienda se le manda la diferencia
@@ -282,5 +383,12 @@ La empresa, Cerro Tacuara, es inventada.
   pedido cancelado que ya se había despachado. Los demás pedidos siguen.
 - **Se probó de verdad:** `try_circuit.py` compra en una tienda real, apaga Odoo, su base y el hub, mata al programa que
   trabaja a la mitad, y mira qué quedó en cada lado.
-- **Lo que falta:** un examen contra dos conectores simples, y una página con una
-  demo online en los dos idiomas.
+- **El examen:** tres días de ventas con las mismas fallas para el hub y para dos conectores simples, de los que hacen el
+  trabajo apenas llega el aviso. El directo perdió 411 pedidos de 599. El que reintenta perdió 301 de 597 y duplicó 13.
+  El hub, de 594, no perdió ni duplicó ninguno. En un día sin fallas los tres terminan igual de bien.
+- **Lo que el hub no hizo bien:** un producto, en uno de los tres días, mostró una unidad de menos. Lo más probable es que
+  Odoo la haya dejado apartada para nadie, un descuido suyo que corrige una vez por día. Se vendieron cinco unidades que no
+  había, contra 30 y 29 de los otros. Y para ponerse al día tardó más de seis minutos.
+- **Lo que el examen no dice:** cuántos pedidos perdería una empresa. Son las fallas de meses metidas en ocho minutos. Y los
+  conectores simples se escribieron para esta prueba: no son un producto de nadie.
+- **Lo que falta:** una página con una demo online en los dos idiomas.

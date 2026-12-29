@@ -4,6 +4,7 @@ import importlib.util
 import json
 import re
 import subprocess
+import threading
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 import start
 from start import (
     StartProblem,
+    build,
     docker_compose,
     keys_path,
     main,
@@ -137,6 +139,30 @@ def test_first_start_does_everything_in_order(keys):
     assert docker.done == ["wordpress", "woocommerce", "shop data"]
     prepare_hub(docker)
     assert {"hub", "worker", "clock", "mail"} <= docker.up
+
+
+def test_builds_both_systems_without_the_hub(keys, monkeypatch):
+    """El examen arma la tienda y el depósito, y les pone otro conector."""
+    monkeypatch.setattr(start, "keys_path", lambda: keys)
+    docker = FakeDocker()
+    docker_lock = threading.Lock()  # los dos se arman a la vez
+
+    def run(*args: str) -> str:
+        with docker_lock:
+            return docker(*args)
+
+    build(run)
+    assert docker.up == {"db", "warehouse", "shop"}
+
+
+def test_building_says_everything_that_went_wrong(keys, monkeypatch):
+    monkeypatch.setattr(start, "keys_path", lambda: keys)
+
+    def broken(*args: str) -> str:
+        raise StartProblem(f"falló {args[-1]}")
+
+    with pytest.raises(StartProblem, match=r"(?s)falló db.*falló shop"):
+        build(broken)
 
 
 def test_second_start_installs_nothing(keys):

@@ -3,6 +3,7 @@ trabaja en el depósito."""
 
 import os
 import random
+from functools import lru_cache
 
 import httpx
 
@@ -40,15 +41,31 @@ def clients() -> tuple[ShopClient, OdooClient]:
 # --- Odoo, como quien trabaja en el depósito --------------------------------------------------
 
 
+SESSION_OVER = 100  # el código con que Odoo pide entrar de nuevo
+
+
+@lru_cache
+def admin_page(url: str) -> httpx.Client:
+    """La pantalla de Odoo, ya con usuario y clave. Entrar tarda más de un segundo: se entra una vez."""
+    password = start.read_keys(start.HERE / ".env")["WAREHOUSE_ADMIN_PASSWORD"]
+    web = httpx.Client(timeout=60)
+    login = {"params": {"db": "odoo", "login": "admin", "password": password}}
+    web.post(f"{url}/web/session/authenticate", json=login).raise_for_status()
+    return web
+
+
 def as_admin(model: str, method: str, *args: object, **context: object) -> object:
     """Lo mismo que apretar un botón en la pantalla de Odoo. El hub no tiene permiso para esto."""
     url = address("WAREHOUSE_PORT", "8069")
-    password = start.read_keys(start.HERE / ".env")["WAREHOUSE_ADMIN_PASSWORD"]
-    with httpx.Client(timeout=60) as web:
-        login = {"params": {"db": "odoo", "login": "admin", "password": password}}
-        web.post(f"{url}/web/session/authenticate", json=login).raise_for_status()
-        call = {"model": model, "method": method, "args": args, "kwargs": {"context": context}}
-        answer = web.post(f"{url}/web/dataset/call_kw", json={"params": call}).json()
+    call = {"model": model, "method": method, "args": args, "kwargs": {"context": context}}
+
+    def press() -> dict:
+        return admin_page(url).post(f"{url}/web/dataset/call_kw", json={"params": call}).json()
+
+    answer = press()
+    if answer.get("error", {}).get("code") == SESSION_OVER:
+        admin_page.cache_clear()
+        answer = press()
     if "error" in answer:
         said = answer["error"].get("data", {}).get("message") or answer["error"]
         raise start.StartProblem(f"Odoo no quiso ({model}.{method}): {said}")
