@@ -14,11 +14,6 @@ CONFIG = Config()
 
 
 @pytest.fixture
-def shop(clock) -> FakeShop:
-    return FakeShop(clock)
-
-
-@pytest.fixture
 def worker(notebook, shop, fake, clock) -> Worker:
     return Worker(notebook, shop.client(), client(fake), CONFIG)
 
@@ -46,7 +41,8 @@ def order(notebook: Notebook, order_id: int = 42) -> dict:
 
 
 def case(notebook: Notebook) -> tuple[str, dict] | None:
-    cases = notebook.board()["cases"]
+    """Lo que hay para mirar de los pedidos: uno, o nada."""
+    cases = [case for case in notebook.board()["cases"] if case["order"]]
     assert len(cases) < 2
     return (cases[0]["reason"], cases[0]["facts"]) if cases else None
 
@@ -358,6 +354,9 @@ def test_does_not_ask_a_broken_system_all_the_time(worker, shop, fake):
 
 
 def test_lost_answer_is_loaded_once(worker, shop, fake):
+    worker.config = replace(CONFIG, look=1e6)  # que las preguntas sean solo las de los pedidos
+    work(worker)
+    fake.calls.clear()
     look(worker, shop)
     steps = len(fake.calls)
     for lost in range(1, steps + 1):

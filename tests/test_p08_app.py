@@ -128,3 +128,18 @@ def test_not_healthy_without_the_notebook(web, no_base):
 def test_a_short_secret_is_not_accepted(notebook):
     with pytest.raises(ValueError, match="make_keys"):
         create_app(notebook, "corta")
+
+
+def test_a_person_closes_a_product(web, notebook):
+    notebook.product_problems({"A/B 1": ("no_price", {})}, night=False)
+    path = "/api/products/A%2FB%201/close"
+    assert web.post(path, json={"note": "  "}).status_code == 422
+    assert web.post(path, json={"note": "Ya está"}).json() == {"product": "A/B 1"}
+    assert web.post(path, json={"note": "Ya está"}).status_code == 404
+    assert web.post(f"/api/products/{'x' * 300}/close", json={"note": "x"}).status_code == 422
+
+
+def test_a_person_asks_for_a_check(web, notebook):
+    assert not notebook.check_wanted()
+    assert web.post("/api/check").status_code == 200
+    assert notebook.check_wanted()

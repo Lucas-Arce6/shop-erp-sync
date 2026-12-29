@@ -1,15 +1,16 @@
 """El cuaderno del hub, en SQL: qué avisaron, qué falta hacer, en qué quedó cada pedido y qué pasó.
 
 Guarda y encuentra; no decide nada sobre los pedidos. En el circuito la base es Postgres, y en los tests,
-un archivo SQLite. Dos cosas se las exige a la base misma, para que valgan aunque el programa tenga un
-error: un pedido tiene un solo caso abierto, y del historial no se borra ni se cambia nada.
+un archivo SQLite. Tres cosas se las exige a la base misma, para que valgan aunque el programa tenga un
+error: un pedido o un producto tiene un solo caso abierto, ningún mail se anota dos veces, y del historial
+no se borra ni se cambia nada.
 
 Un pedido se trabaja con su renglón trabado en la base hasta terminar. Por eso nunca lo tienen dos a la
 vez, y si al que trabajaba lo matan, la base lo suelta en el acto: no hay ninguna marca de "tomado" que
 alguien tenga que limpiar.
 """
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -18,21 +19,36 @@ from typing import ClassVar
 from sqlalchemy import (
     DDL,
     JSON,
+    CheckConstraint,
+    ColumnElement,
+    Connection,
     DateTime,
     ForeignKey,
     Index,
+    and_,
     create_engine,
     delete,
     event,
     func,
+    inspect,
+    or_,
     select,
     text,
+    update,
 )
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column
 from sqlalchemy.types import TypeDecorator
 
-IN_THE_WAREHOUSE = ("loaded", "cancelled")  # ya está en Odoo: cerrar un caso no cambia eso
+IN_THE_WAREHOUSE = ("loaded", "shipped", "cancelled")  # está en Odoo: cerrar un caso no cambia eso
+NIGHT_ONLY = {"missing_in_shop", "missing_in_warehouse"}  # puede ser que recién lo estén cargando
+OVER = "over"  # la marca de un caso de un producto que cerró una persona, y después se arregló
+LET_GO = {  # al cerrar uno de estos, una persona decidió que ese pedido ya no va a salir por acá
+    "cancelled_in_warehouse",
+    "delivery_cancelled",
+    "changed_after_closing",
+}
+SYSTEMS = ("shop", "warehouse")  # sin uno de estos no se puede trabajar
 RECENT = 12  # cuántos renglones del historial muestra el tablero
 
 
@@ -76,6 +92,7 @@ class OrderRow(Base):
     tries: Mapped[int]  # las fallas seguidas
     sale_id: Mapped[int | None]
     sale_name: Mapped[str | None]
+    there: Mapped[str | None]  # la última novedad que se vio en Odoo (ver `orders.news`)
 
 
 class PendingRow(Base):
@@ -86,15 +103,17 @@ class PendingRow(Base):
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), index=True)
     due: Mapped[datetime] = mapped_column(index=True)
     asked: Mapped[datetime]
-    why: Mapped[str]  # notice, sweep, retry o person
+    why: Mapped[str]  # notice, sweep, warehouse, night, retry o person
 
 
 class CaseRow(Base):
-    """Algo que tiene que mirar una persona. El motivo es un código; la frase se arma al mostrarlo."""
+    """Algo de un pedido, o de un producto, que tiene que mirar una persona. El motivo es un código; la
+    frase se arma al mostrarlo."""
 
     __tablename__ = "cases"
     id: Mapped[int] = mapped_column(primary_key=True)
-    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"))
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"))
+    product: Mapped[str | None]  # el código
     reason: Mapped[str]
     facts: Mapped[dict]
     mark: Mapped[str | None]  # cómo era el pedido en la tienda
@@ -102,20 +121,29 @@ class CaseRow(Base):
     closed: Mapped[datetime | None]
     closed_by: Mapped[str | None]  # hub o person
     note: Mapped[str | None]
+    told: Mapped[datetime | None]  # cuándo se avisó por mail
 
     __table_args__ = (
-        Index(
-            "one_open_case_per_order",
-            "order_id",
-            unique=True,
-            postgresql_where=text("closed IS NULL"),
-            sqlite_where=text("closed IS NULL"),
+        CheckConstraint("(order_id IS NULL) <> (product IS NULL)", name="an_order_or_a_product"),
+        *(
+            Index(
+                name,
+                column,
+                unique=True,
+                postgresql_where=text("closed IS NULL"),
+                sqlite_where=text("closed IS NULL"),
+            )
+            for name, column in (
+                ("one_open_case_per_order", "order_id"),
+                ("one_open_case_per_product", "product"),
+            )
         ),
     )
 
 
 class SystemRow(Base):
-    """La tienda, el depósito y el que trabaja: desde cuándo no andan, y la última señal."""
+    """La tienda, el depósito, el que trabaja, el repaso, la mirada y el control: desde cuándo no andan, y
+    la última señal de cada uno. La del control es de cuándo lo pidió una persona."""
 
     __tablename__ = "systems"
     name: Mapped[str] = mapped_column(primary_key=True)
@@ -135,6 +163,31 @@ class SweepRow(Base):
     made: Mapped[datetime]
     found: Mapped[int]
     turned_on: Mapped[list]
+
+
+class CheckRow(Base):
+    """Un control nocturno."""
+
+    __tablename__ = "checks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    made: Mapped[datetime]
+    orders: Mapped[int]  # cuántos se compararon
+    products: Mapped[int]
+    again: Mapped[int]  # cuántos pedidos no coincidían, y se pidió revisar
+    fixed: Mapped[int]  # cuántos productos hubo que corregir en la tienda
+
+
+class MailRow(Base):
+    """Un mail para mandar, o ya mandado. La clave dice de qué es: el mismo no se anota dos veces."""
+
+    __tablename__ = "mails"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(unique=True)
+    kind: Mapped[str]
+    facts: Mapped[dict]
+    due: Mapped[datetime]
+    tries: Mapped[int]
+    sent: Mapped[datetime | None]
 
 
 class HistoryRow(Base):
@@ -160,6 +213,29 @@ for guard in (
     event.listen(HistoryRow.__table__, "after_create", DDL(guard).execute_if(dialect="postgresql"))
 
 
+def bring_up_to_date(connection: Connection) -> None:
+    """Un cuaderno de la etapa 2 no tenía productos: se le suma lo que falta, sin tocar lo que hay.
+
+    Los pedidos van primero, en el mismo orden en que los toma el que trabaja: si hay uno a medio hacer,
+    se lo espera, y no se traban entre los dos.
+    """
+    tables = inspect(connection)
+    if not tables.has_table("cases") or "product" in {
+        column["name"] for column in tables.get_columns("cases")
+    }:
+        return
+    for change in (
+        "ALTER TABLE orders ADD COLUMN there VARCHAR",
+        """ALTER TABLE cases
+            ADD COLUMN product VARCHAR,
+            ADD COLUMN told TIMESTAMP WITH TIME ZONE,
+            ALTER COLUMN order_id DROP NOT NULL,
+            ADD CONSTRAINT an_order_or_a_product CHECK ((order_id IS NULL) <> (product IS NULL))""",
+        "CREATE UNIQUE INDEX one_open_case_per_product ON cases (product) WHERE closed IS NULL",
+    ):
+        connection.execute(text(change))
+
+
 # --- Cómo termina un pedido -------------------------------------------------------------------
 
 
@@ -175,6 +251,39 @@ class Visit:
     sale: tuple[int, str] | None = None  # número y nombre en Odoo
     reason: str | None = None
     facts: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Case:
+    """Algo que está esperando a una persona."""
+
+    id: int
+    order: int | None
+    product: str | None
+    reason: str
+    facts: dict
+    opened: datetime
+    told: datetime | None  # cuándo se avisó por mail
+
+    def story(self) -> dict:
+        """Lo que hace falta para contarlo."""
+        return {
+            "order": self.order,
+            "product": self.product,
+            "reason": self.reason,
+            "facts": self.facts,
+        }
+
+
+@dataclass(frozen=True)
+class Mail:
+    """Uno que hay que mandar."""
+
+    id: int
+    key: str
+    kind: str
+    facts: dict
+    tries: int
 
 
 class Job:
@@ -281,6 +390,7 @@ class Notebook:
         with self.engine.begin() as connection:
             if connection.dialect.name == "postgresql":  # los dos programas arrancan a la vez
                 connection.execute(text("SELECT pg_advisory_xact_lock(8090)"))
+                bring_up_to_date(connection)
             Base.metadata.create_all(connection)
 
     def shut(self) -> None:
@@ -346,6 +456,268 @@ class Notebook:
                     return
                 # Otro lo terminó justo antes de que lo tomáramos: se busca el que sigue.
 
+    # --- Lo que se ve en Odoo
+
+    def waiting_to_ship(self) -> set[int]:
+        """Los que están en Odoo y pueden traer novedades: todavía no salieron, o los cancelaron ahí y en la
+        tienda siguen pagados."""
+        still_paid = and_(OrderRow.state == "cancelled", OrderRow.shop_status == "processing")
+        return self._orders_with(or_(OrderRow.state == "loaded", still_paid))
+
+    def moved(self, there: dict[int, str | None]) -> int:
+        """Anota la novedad de cada pedido en Odoo, como la dice `orders.news`. `None` es que va bien.
+
+        Pide revisar solo los que cambiaron, y devuelve cuántos eran. Si se pidiera por cada uno que sigue
+        igual, uno que falla se probaría en cada mirada. El que está rehaciendo una persona se deja para
+        cuando lo confirme.
+        """
+        with self._open() as session:
+            news = []
+            for row in session.scalars(select(OrderRow).where(OrderRow.id.in_(list(there)))):
+                if row.there != there[row.id]:
+                    row.there = there[row.id]
+                    if row.there != "draft":
+                        news.append(row.id)
+            self._ask_for(session, news, "warehouse")
+            return len(news)
+
+    # --- Qué pedidos tienen mercadería apartada
+
+    def _orders_with(self, *terms: ColumnElement[bool]) -> set[int]:
+        with self._open() as session:
+            return set(session.scalars(select(OrderRow.id).where(*terms)))
+
+    def unloaded(self) -> set[int]:
+        """Los que no están en Odoo y pueden tener mercadería apartada, aunque la tienda ya no los dé por
+        abiertos: los completados a mano, y los que todavía hay que mirar."""
+        to_look_at = select(PendingRow.order_id)
+        return self._orders_with(
+            OrderRow.state.not_in(IN_THE_WAREHOUSE),
+            or_(OrderRow.shop_status == "completed", OrderRow.id.in_(to_look_at)),
+        )
+
+    def resolved(self, order_ids: Iterable[int]) -> set[int]:
+        """De estos, los que resolvió una persona: el hub ya no los va a cargar, o los cancelaron en Odoo y
+        ella ya decidió qué hacer. Si después cambiaron y nadie los volvió a mirar, no cuentan."""
+        wanted = OrderRow.id.in_(list(order_ids))
+        open_ones = select(CaseRow.order_id).where(
+            CaseRow.closed.is_(None), CaseRow.order_id.is_not(None)
+        )
+        newest = select(func.max(CaseRow.id)).group_by(CaseRow.order_id)
+        decided = (
+            select(CaseRow.order_id)
+            .join(OrderRow)
+            .where(
+                wanted,
+                CaseRow.id.in_(newest),
+                CaseRow.closed_by == "person",
+                CaseRow.reason.in_(LET_GO),
+                CaseRow.mark == OrderRow.mark,
+            )
+        )
+        return self._orders_with(
+            wanted,
+            or_(OrderRow.state == "by_hand", OrderRow.id.in_(decided)),
+            OrderRow.id.not_in(open_ones),
+        )
+
+    # --- Los productos
+
+    def product_problems(
+        self, found: dict[str, tuple[str, dict]], night: bool, unsure: Collection[str] = ()
+    ) -> None:
+        """Deja los casos de productos como dice `found`: por cada código, el motivo y sus datos.
+
+        Los de `NIGHT_ONLY` se abren solo en el control nocturno, pero se cierran apenas se arreglan. De
+        los de `unsure` esta vez no se sabe: si tenían uno abierto, sigue abierto.
+        """
+        with self._open() as session:
+            now, of_products = self.now(), CaseRow.product.is_not(None)
+            open_ones = session.scalars(
+                select(CaseRow).where(of_products, CaseRow.closed.is_(None))
+            ).all()
+            same = set()
+            for case in open_ones:
+                now_is = found.get(case.product)
+                if now_is == (case.reason, case.facts) or (not now_is and case.product in unsure):
+                    same.add(case.product)
+                    continue
+                case.closed, case.closed_by = now, "hub"
+                if case.product not in found:
+                    facts = {"product": case.product, "reason": case.reason}
+                    _write(session, now, None, "product_solved", facts)
+            session.flush()  # antes de abrir otros: la base no deja tener dos
+
+            # Lo que ya contestó una persona no se pregunta de nuevo, mientras siga igual.
+            by_a_person = (of_products, CaseRow.closed_by == "person", CaseRow.mark.is_(None))
+            answered = session.scalars(select(CaseRow).where(*by_a_person)).all()
+            for case in answered:
+                if case.product not in found and case.product not in unsure:
+                    case.mark = OVER
+            answers = [(case.product, case.reason, case.facts) for case in answered]
+            for code, (reason, facts) in found.items():
+                told = code in same or (code, reason, facts) in answers
+                if told or (reason in NIGHT_ONLY and not night):
+                    continue
+                session.add(CaseRow(product=code, reason=reason, facts=facts, opened=now))
+                facts = {"product": code, "reason": reason, **facts}
+                _write(session, now, None, "product_needs_person", facts)
+
+    def changed_product(self, code: str, what: str, before: str, after: str) -> None:
+        """Se cambió algo de un producto en la tienda. `what`: "new_stock", "new_price" u "offer_removed"."""
+        with self._open() as session:
+            facts = {"product": code, "before": before, "after": after}
+            _write(session, self.now(), None, what, facts)
+
+    def looked(self) -> None:
+        """Se miraron los dos lados, y la tienda quedó al día."""
+        with self._open() as session:
+            self._system(session, "mirror").seen = self.now()
+
+    # --- El control nocturno
+
+    def checked(self, orders: int, products: int, again: int, fixed: int) -> None:
+        with self._open() as session:
+            session.add(
+                CheckRow(
+                    made=self.now(), orders=orders, products=products, again=again, fixed=fixed
+                )
+            )
+
+    def in_line(self) -> set[int]:
+        """Los que ya están anotados para mirar, ahora o más tarde."""
+        return self._orders_with(OrderRow.id.in_(select(PendingRow.order_id)))
+
+    def known_problems(self, order_ids: Iterable[int]) -> set[int]:
+        """De estos, los que ya vio una persona: tienen un caso abierto, o lo cerró ella y desde entonces
+        no cambiaron en la tienda."""
+        with self._open() as session:
+            newest = (
+                select(func.max(CaseRow.id))
+                .where(CaseRow.order_id.in_(list(order_ids)))
+                .group_by(CaseRow.order_id)
+            )
+            rows = session.execute(
+                select(CaseRow, OrderRow.mark).join(OrderRow).where(CaseRow.id.in_(newest))
+            )
+            return {
+                case.order_id
+                for case, mark in rows
+                if case.closed is None or (case.closed_by == "person" and case.mark == mark)
+            }
+
+    def want_check(self) -> None:
+        """Una persona pide el control ahora, sin esperar a la noche."""
+        with self._open() as session:
+            self._system(session, "check").seen = self.now()
+
+    def check_wanted(self) -> datetime | None:
+        """Cuándo lo pidió, si todavía no se hizo."""
+        with self._open() as session:
+            row = session.get(SystemRow, "check")
+            asked = row.seen if row else None
+            last = session.scalars(select(func.max(CheckRow.made))).first()
+            return asked if asked and (last is None or last < asked) else None
+
+    def check_made(self) -> dict | None:
+        """El último control: cuándo se hizo y qué encontró."""
+        with self._open() as session:
+            newest = select(CheckRow).order_by(CheckRow.id.desc()).limit(1)
+            check = session.scalars(newest).first()
+            names = ("made", "orders", "products", "again", "fixed")
+            return {name: getattr(check, name) for name in names} if check else None
+
+    def last_check(self) -> datetime | None:
+        check = self.check_made()
+        return check["made"] if check else None
+
+    # --- Los mails
+
+    def open_cases(self) -> list[Case]:
+        """Lo que espera a una persona, en el orden en que apareció."""
+        with self._open() as session:
+            cases = select(CaseRow).where(CaseRow.closed.is_(None)).order_by(CaseRow.id)
+            return [
+                Case(row.id, row.order_id, row.product, row.reason, row.facts, row.opened, row.told)
+                for row in session.scalars(cases)
+            ]
+
+    def told(self, case_ids: Iterable[int]) -> None:
+        """De estos casos ya se avisó."""
+        with self._open() as session:
+            self._tell(session, case_ids)
+
+    def _tell(self, session: Session, case_ids: Iterable[int]) -> None:
+        cases = update(CaseRow).where(CaseRow.id.in_(list(case_ids)), CaseRow.told.is_(None))
+        session.execute(cases.values(told=self.now()))
+
+    def cuts(self) -> dict[str, dict]:
+        """Lo que no anda, sea un sistema o algo que hace el hub cada tanto: desde cuándo, y qué dice."""
+        with self._open() as session:
+            rows = session.scalars(select(SystemRow).where(SystemRow.down_since.is_not(None)))
+            return {row.name: {"since": row.down_since, "detail": row.detail} for row in rows}
+
+    def cuts_told(self) -> list[dict]:
+        """Los cortes que se avisaron, y de los que todavía no se dijo que terminaron."""
+        end = aliased(MailRow)
+        same = end.key == func.replace(MailRow.key, "system_down:", "system_up:")
+        with self._open() as session:
+            open_ones = select(MailRow).where(
+                MailRow.kind == "system_down", ~select(end.id).where(same).exists()
+            )
+            return [
+                {
+                    "system": row.facts["system"],
+                    "since": datetime.fromisoformat(row.facts["since"]),
+                    "about": row.key.partition(":")[2],
+                }
+                for row in session.scalars(open_ones)
+            ]
+
+    def mail_written(self, key: str) -> bool:
+        with self._open() as session:
+            return self._mail(session, key) is not None
+
+    def _mail(self, session: Session, key: str) -> MailRow | None:
+        return session.scalars(select(MailRow).where(MailRow.key == key)).first()
+
+    def write_mail(
+        self,
+        kind: str,
+        key: str,
+        facts: dict,
+        tells: Iterable[int] = (),
+        instead_of: str | None = None,
+    ) -> None:
+        """Anota un mail para mandar, si no estaba. `tells` son los casos que cuenta, e `instead_of`, la
+        clave de otro que ya no hace falta si no llegó a salir. Se guarda todo junto."""
+        with self._open() as session:
+            if self._mail(session, key):
+                return
+            old = self._mail(session, instead_of) if instead_of else None
+            if old and old.sent is None:
+                session.delete(old)
+            session.add(MailRow(key=key, kind=kind, facts=facts, due=self.now(), tries=0))
+            self._tell(session, tells)
+
+    def mail_due(self) -> Mail | None:
+        """El primero de los que toca mandar."""
+        with self._open() as session:
+            waiting = (MailRow.sent.is_(None), MailRow.due <= self.now())
+            row = session.scalars(select(MailRow).where(*waiting).order_by(MailRow.id)).first()
+            return Mail(row.id, row.key, row.kind, row.facts, row.tries) if row else None
+
+    def mail_sent(self, mail_id: int) -> None:
+        with self._open() as session:
+            session.get(MailRow, mail_id).sent = self.now()
+
+    def mail_failed(self, mail_id: int, seconds: float) -> None:
+        """No salió: se prueba de nuevo dentro de un rato."""
+        with self._open() as session:
+            row = session.get(MailRow, mail_id)
+            row.tries += 1
+            row.due = self.now() + timedelta(seconds=seconds)
+
     # --- Lo que hace una persona
 
     def again(self, order_id: int, load: bool = False) -> bool:
@@ -383,6 +755,21 @@ class Notebook:
             _write(session, self.now(), order_id, "closed", facts)
             return True
 
+    def close_product(self, code: str, note: str) -> bool:
+        """Lo mismo, con un producto."""
+        if not note.strip():
+            raise ValueError("hace falta el motivo")
+        with self._open() as session:
+            case = session.scalars(
+                select(CaseRow).where(CaseRow.product == code, CaseRow.closed.is_(None))
+            ).first()
+            if case is None:
+                return False
+            case.closed, case.closed_by, case.note = self.now(), "person", note.strip()
+            facts = {"product": code, "reason": case.reason, "note": case.note}
+            _write(session, self.now(), None, "product_closed", facts)
+            return True
+
     # --- Los sistemas y el repaso
 
     def _system(self, session: Session, name: str) -> SystemRow:
@@ -411,9 +798,8 @@ class Notebook:
                 _write(session, self.now(), None, "system_up", facts)
 
     def systems_down(self) -> dict[str, datetime]:
-        with self._open() as session:
-            rows = session.scalars(select(SystemRow).where(SystemRow.down_since.is_not(None)))
-            return {row.name: row.down_since for row in rows}
+        """Los sistemas sin los que no se puede trabajar."""
+        return {name: cut["since"] for name, cut in self.cuts().items() if name in SYSTEMS}
 
     def beat(self) -> None:
         """El que trabaja da señales de vida."""
@@ -453,34 +839,23 @@ class Notebook:
                 .group_by(PendingRow.order_id)
                 .order_by(func.min(PendingRow.id))
             )
-            cases = select(CaseRow).where(CaseRow.closed.is_(None)).order_by(CaseRow.id)
             orders = select(OrderRow).order_by(OrderRow.id.desc()).limit(RECENT)
             recent = select(HistoryRow).order_by(HistoryRow.id.desc()).limit(RECENT)
             counts = select(OrderRow.state, func.count()).group_by(OrderRow.state)
             sweep = session.scalars(select(SweepRow).order_by(SweepRow.id.desc()).limit(1)).first()
             return {
                 "now": self.now(),
-                "down": {
-                    name: {"since": row.down_since, "detail": row.detail}
-                    for name, row in systems.items()
-                    if row.down_since
-                },
+                "down": {name: cut for name, cut in self.cuts().items() if name in SYSTEMS},
                 "worker_seen": systems["worker"].seen if "worker" in systems else None,
                 "last_sweep": sweep.made if sweep else None,
+                "looked": systems["mirror"].seen if "mirror" in systems else None,
+                "last_check": self.check_made(),
                 "counts": {state: how_many for state, how_many in session.execute(counts)},
                 "waiting": [
                     {"order": order_id, "due": due, "since": asked}
                     for order_id, due, asked in session.execute(waits)
                 ],
-                "cases": [
-                    {
-                        "order": case.order_id,
-                        "reason": case.reason,
-                        "facts": case.facts,
-                        "opened": case.opened,
-                    }
-                    for case in session.scalars(cases)
-                ],
+                "cases": [case.story() | {"opened": case.opened} for case in self.open_cases()],
                 "orders": [
                     {
                         "order": row.id,

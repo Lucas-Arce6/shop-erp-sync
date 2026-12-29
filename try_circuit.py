@@ -9,18 +9,21 @@ Con `--keep` lo deja, para mirarlo; pero algunas pruebas cuentan con uno sin usa
 No corre con los tests de siempre, porque pide Docker y tarda unos minutos.
 
 Hay dos grupos. Las primeras diez llevan un pedido a mano, con el hub en pausa, para mirar ese paso solo.
-En las demás el hub trabaja solo, y se le apagan cosas.
+En las demás el hub trabaja solo, se le apagan cosas, y se despacha y se vende en Odoo.
 """
 
 import argparse
 import json
 import os
 import random
+import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from typing import Self
 
 import httpx
 
@@ -30,7 +33,9 @@ os.environ |= {
     "SHOP_PORT": "18080",
     "WAREHOUSE_PORT": "18069",
     "HUB_PORT": "18090",
+    "MAIL_PORT": "18025",
     "SWEEP_SECONDS": "20",
+    "TELL_AFTER_SECONDS": "20",
 }
 
 import start
@@ -38,7 +43,16 @@ from buy import SAMPLE_BUYER, Buyer, buy
 from hub.errors import NoAnswer, Refused, Trouble, ask, send
 from hub.orders import Crossed, NeedsPerson, carry
 from hub.shop import NOTICES, ORDERS, ShopOrder
-from local import address, clients, hub_url, shop_url
+from local import (
+    address,
+    as_admin,
+    clients,
+    deliveries,
+    dispatch,
+    hub_url,
+    sell_at_the_counter,
+    shop_url,
+)
 
 CATALOG = json.loads((start.HERE / "circuit" / "catalog.json").read_text("utf-8"))
 WP = "php -d memory_limit=512M /usr/local/bin/wp"
@@ -52,7 +66,6 @@ class Part:
 
 
 PARTS: dict[str, Part] = {}
-NO_WIZARD = {"skip_sms": True, "skip_backorder": True}  # sin las preguntas de la pantalla
 # Uno de los 30 clientes que ya estaban en Odoo, con otros datos: los de Odoo no tienen que cambiar.
 KNOWN = replace(
     SAMPLE_BUYER, first_name="Damián", last_name="O.", email="damian.oconnor@correo.test"
@@ -115,16 +128,25 @@ class Circuit:
         self.shop, self.odoo = clients()
         self.http = httpx.Client()
 
+    def __enter__(self) -> Self:
+        """Otro par de manos, con su propia conexión, para trabajar a la vez."""
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.http.close()
+
+    def on_sale(self) -> dict[str, int]:
+        """El stock de cada código, como lo ve quien compra."""
+        found = self.shop.get("/wp-json/wc/v3/products", per_page="100")
+        return {product["sku"]: product["stock_quantity"] for product in found}
+
     def products(self) -> tuple[dict[str, int], dict[str, float]]:
         """El stock de cada código, en la tienda y en Odoo."""
-        in_shop = self.shop.get("/wp-json/wc/v3/products", per_page="100")
+        in_shop = self.on_sale()
         in_odoo = self.find(
             "product.product", [["is_storable", "=", True]], "default_code", "free_qty"
         )
-        return (
-            {product["sku"]: product["stock_quantity"] for product in in_shop},
-            {product["default_code"]: product["free_qty"] for product in in_odoo},
-        )
+        return in_shop, {product["default_code"]: product["free_qty"] for product in in_odoo}
 
     def buy(
         self, items: dict[str, int], buyer: Buyer = SAMPLE_BUYER, how: str = "cod"
@@ -151,6 +173,16 @@ class Circuit:
     def sales_of(self, order: ShopOrder) -> list[dict]:
         return self.find("sale.order", [["client_order_ref", "=", f"WEB-{order.id}"]], "state")
 
+    def stuck_units(self) -> Counter[str]:
+        """Lo que pagó alguien cuyo pedido no pudo entrar en Odoo, y espera a una persona."""
+        units = Counter()
+        waiting = cases(self.board())
+        for order in self.shop.open_orders():
+            reference = ["client_order_ref", "=", f"WEB-{order.id}"]
+            if order.id in waiting and not self.find("sale.order", [reference], "state"):
+                units.update(dict(order.units))
+        return units
+
     def count(self) -> dict[str, int]:
         models = ("sale.order", "sale.order.line", "res.partner", "stock.move")
         return {name: self.odoo.call(name, "search_count", domain=[]) for name in models}
@@ -174,25 +206,39 @@ class Circuit:
     def change(self, order: ShopOrder, status: str) -> None:
         self.shop._send("PUT", f"{ORDERS}/{order.id}", json={"status": status})
 
-    # --- Odoo, como quien trabaja en el depósito
+    def in_shop(self, code: str) -> dict:
+        """Un producto, como está en la tienda."""
+        [product] = self.shop.get("/wp-json/wc/v3/products", sku=code)
+        return product
 
-    def as_admin(self, model: str, method: str, ids: list[int], **context: object) -> object:
-        """Lo mismo que apretar un botón en la pantalla de Odoo."""
-        url = address("WAREHOUSE_PORT", "")
-        password = start.read_keys(start.HERE / ".env")["WAREHOUSE_ADMIN_PASSWORD"]
-        with httpx.Client(timeout=60) as web:
-            login = {"params": {"db": "odoo", "login": "admin", "password": password}}
-            web.post(f"{url}/web/session/authenticate", json=login).raise_for_status()
-            call = {"model": model, "method": method, "args": [ids], "kwargs": {"context": context}}
-            answer = web.post(f"{url}/web/dataset/call_kw", json={"params": call}).json()
-        expect("error" not in answer, f"{model}.{method}: {answer.get('error')}")
-        return answer["result"]
+    def status(self, order: ShopOrder) -> str:
+        return self.shop.order(order.id).status
+
+    def still_sold(self, order: ShopOrder, offered: int) -> None:
+        """Odoo da por libre lo de este pedido, y alguien lo pagó: no se ofrece hasta que decidan."""
+        [line] = order.lines
+        time.sleep(17)  # otra mirada
+        shown = self.in_shop(line.sku)["stock_quantity"]
+        expect(shown == offered, f"ofrecía {offered}, y ahora {shown}")
+        self.hub(f"/api/orders/{order.id}/close", note="le devolví la plata")
+        self.shows(line.sku, offered + line.quantity)
+
+    # --- Odoo, como quien trabaja en el depósito
 
     def dispatch(self, order: ShopOrder) -> None:
         """Lo despacha: la mercadería sale."""
-        domain = [["origin", "=", self.sale(order)["name"]], ["state", "!=", "done"]]
-        found = self.find("stock.picking", domain, "state")
-        self.as_admin("stock.picking", "button_validate", [row["id"] for row in found], **NO_WIZARD)
+        dispatch(self.sale(order)["name"])
+
+    def ship_some(self, order: ShopOrder, count: int, give_up: bool = False) -> None:
+        """Salen `count` del único producto. El resto queda para otro envío o, con `give_up`, se da de
+        baja."""
+        [picking] = deliveries(self.sale(order)["name"])
+        [move] = as_admin("stock.move", "search", [["picking_id", "=", picking]])
+        as_admin("stock.move", "write", [move], {"quantity": count})
+        no_question = {"skip_backorder": True}
+        if give_up:
+            no_question["picking_ids_not_to_backorder"] = [picking]
+        as_admin("stock.picking", "button_validate", [picking], **no_question)
 
     # --- El hub
 
@@ -201,6 +247,34 @@ class Circuit:
 
     def hub(self, path: str, **body: str | bool) -> None:
         send("hub", self.http, "POST", f"{hub_url()}{path}", json=body)
+
+    def shows(self, code: str, stock: int, seconds: float = 30) -> float:
+        """Espera a que la tienda muestre ese stock, y dice cuánto tardó."""
+        began, seen = time.monotonic(), None
+        while (lasted := time.monotonic() - began) < seconds:
+            if (seen := self.in_shop(code)["stock_quantity"]) == stock:
+                return lasted
+            time.sleep(0.5)
+        raise AssertionError(f"a los {seconds} s la tienda dice {seen} de {code}, y no {stock}")
+
+    def check(self) -> dict:
+        """El control de la noche, ahora."""
+        before = self.board()["last_check"]
+        self.hub("/api/check")
+        board = self.until(lambda board: board["last_check"] != before, "hizo el control")
+        self.until(lambda board: not board["waiting"], "revisó lo que encontró")
+        return board["last_check"]
+
+    def mails(self, word: str) -> list[dict]:
+        """Los que tienen esa palabra, del primero al último."""
+        url = address("MAIL_PORT", "")
+        found = self.http.get(f"{url}/api/v1/messages", params={"limit": 500}).json()["messages"]
+        texts = [
+            {"subject": row["Subject"]}
+            | {"text": self.http.get(f"{url}/api/v1/message/{row['ID']}").json()["Text"]}
+            for row in reversed(found)
+        ]
+        return [mail for mail in texts if word in mail["subject"] + mail["text"]]
 
     def until(self, ready: Callable[[dict], bool], what: str, seconds: float = 60) -> dict:
         """Espera a que el tablero diga eso."""
@@ -228,6 +302,16 @@ class Circuit:
             )
 
         return self.until(ready, what, seconds)
+
+    def confirmed(self, orders: list[ShopOrder]) -> None:
+        """Espera a que estén en Odoo, uno de cada uno. El tablero no sirve: muestra solo los últimos."""
+
+        def ready(board: dict) -> bool:
+            return not board["waiting"] and all(
+                [sale["state"] for sale in self.sales_of(order)] == ["sale"] for order in orders
+            )
+
+        self.until(ready, "entraron", 90)
 
     def everything_works(self) -> None:
         self.until(lambda board: board["worker_seen"] and not board["down"], "anda todo", 90)
@@ -370,12 +454,7 @@ def sold_at_the_counter(c: Circuit) -> None:
     """El mostrador vende todo antes: el pedido web se confirma igual, y se avisa que falta."""
     code, left = "TNT-104", int(c.free("TNT-104"))
     order = c.buy({code: left, "COK-405": 1})  # la tienda todavía no se enteró
-    [product] = c.find("product.product", [["default_code", "=", code]], "name")
-    [walk_in] = c.find("res.partner", [["email", "=", "zoe.aguirre@sur.test"]], "name")
-    line = [0, 0, {"product_id": product["id"], "product_uom_qty": left}]
-    values = {"partner_id": walk_in["id"], "order_line": [line]}
-    [counter] = c.odoo.call("sale.order", "create", vals_list=[values])
-    c.odoo.call("sale.order", "action_confirm", [counter])
+    sell_at_the_counter(code, left)
     crossed = c.carry(order)
     expect(crossed.short == (code,), f"avisó que falta {crossed.short}")
     expect(c.sale(order)["state"] == "sale", "no quedó confirmado")
@@ -400,10 +479,13 @@ def warehouse_off(c: Circuit) -> None:
 
 @by_hand
 def start_again(c: Circuit) -> None:
-    """Correr start.py de nuevo no repite productos ni devuelve el stock de lo vendido."""
+    """Correr start.py de nuevo, aunque sea sobre uno viejo, no repite productos ni devuelve el stock."""
     c.carry(c.buy({"FUR-701": 1}))
-    before = c.products()
+    before, file = c.products(), start.keys_path()
+    key = json.loads(file.read_text("utf-8"))
+    file.write_text(json.dumps(key | {"setup": 2}), "utf-8")  # como si fuera de la etapa anterior
     start.main()
+    expect(json.loads(file.read_text("utf-8"))["key"] != key["key"], "no completó lo que faltaba")
     expect(c.products() == before, "cambiaron los productos o su stock")
     first = {product["sku"]: product["stock"] for product in CATALOG}
     for name, stock in zip(("la tienda", "Odoo"), before, strict=True):
@@ -559,10 +641,11 @@ def cancelled(c: Circuit) -> None:
     kept, sent = c.buy({"FUR-701": 1}), c.buy({"FUR-701": 1})
     c.settled({kept.id: "loaded", sent.id: "loaded"}, "llegaron")
     c.dispatch(sent)
+    c.settled({sent.id: "shipped"}, "vio que salió")
     for order in (kept, sent):
         c.change(order, "cancelled")
     board = c.until(lambda board: sent.id in cases(board), "avisó del despachado")
-    board = c.settled({kept.id: "cancelled", sent.id: "loaded"}, "canceló el otro")
+    board = c.settled({kept.id: "cancelled", sent.id: "shipped"}, "canceló el otro")
     [case] = [case for case in board["cases"] if case["order"] == sent.id]
     expect(case["reason"] == "already_shipped", f"el motivo es {case['reason']}")
     expect(c.sale(kept)["state"] == "cancel" and c.sale(sent)["state"] == "sale", "tocó el otro")
@@ -599,7 +682,7 @@ def needs_a_person(c: Circuit) -> None:
     c.hub(f"/api/orders/{odd.id}/again", load=True)
     c.until(lambda board: odd.id in cases(board), "volvió a avisar")
     values = {"name": "Mystery lamp", "default_code": "LAMP-Y", "type": "consu"}
-    c.as_admin("product.product", "create", [values])
+    as_admin("product.product", "create", [values])
     c.hub(f"/api/orders/{odd.id}/again")
     board = c.settled({odd.id: "loaded"}, "entró")
     expect(odd.id not in cases(board), "el caso sigue abierto")
@@ -644,6 +727,271 @@ def false_notice(c: Circuit) -> None:
         else:
             raise AssertionError("lo aceptó")
     expect({row["order"] for row in c.board()["orders"]} == before, "anotó algo")
+
+
+# --- La vuelta: de Odoo a la tienda ----------------------------------------------------------
+
+
+@part
+def counter_sale(c: Circuit) -> None:
+    """El mostrador vende dos: la tienda deja de ofrecerlas en menos de 30 segundos."""
+    before = c.in_shop("TNT-106")["stock_quantity"]
+    expect(before == c.free("TNT-106"), "no arrancaron iguales")
+    sell_at_the_counter("TNT-106", 2)
+    c.shows("TNT-106", before - 2)
+
+
+@part
+def new_price(c: Circuit) -> None:
+    """Un precio cambia en Odoo y cambia en la tienda. Una oferta puesta en la tienda se va."""
+    product = c.in_shop("TNT-107")
+    c.shop._send("PUT", f"/wp-json/wc/v3/products/{product['id']}", json={"sale_price": "100"})
+    ids = as_admin("product.product", "search", [["default_code", "=", "TNT-107"]])
+    as_admin("product.product", "write", ids, {"list_price": 47999.99})
+    began = time.monotonic()
+    while c.in_shop("TNT-107")["price"] != "47999.99":
+        expect(time.monotonic() - began < 30, f"quedó en {c.in_shop('TNT-107')['price']}")
+        time.sleep(0.5)
+    after = c.in_shop("TNT-107")
+    expect((after["regular_price"], after["sale_price"]) == ("47999.99", ""), "quedó la oferta")
+    expect(after["stock_quantity"] == product["stock_quantity"], "cambió el stock")
+
+
+@part
+def shipped(c: Circuit) -> None:
+    """Se despacha en Odoo y se completa en la tienda. El stock no se mueve: ya estaba descontado."""
+    order = c.buy({"SLP-207": 2})
+    c.settled({order.id: "loaded"}, "llegó")
+    before = c.in_shop("SLP-207")["stock_quantity"]
+    c.dispatch(order)
+    c.settled({order.id: "shipped"}, "vio que salió", 30)
+    expect(c.status(order) == "completed", f"en la tienda está {c.status(order)}")
+    time.sleep(16)  # otra mirada
+    expect(c.in_shop("SLP-207")["stock_quantity"] == before, "se movió el stock")
+    expect(c.free("SLP-207") == before, "no quedaron iguales")
+
+
+@part
+def in_two_parts(c: Circuit) -> None:
+    """Sale una parte: el pedido espera. Sale el resto: se completa."""
+    order = c.buy({"SLP-207": 3})
+    c.settled({order.id: "loaded"}, "llegó")
+    c.ship_some(order, 1)
+    time.sleep(20)  # que lo mire al menos una vez
+    expect(c.status(order) == "processing", "lo completó con una parte sin salir")
+    expect(order.id not in cases(c.board()), "llamó a una persona, y no hacía falta")
+    c.dispatch(order)
+    c.settled({order.id: "shipped"}, "vio que salió el resto", 30)
+    expect(c.status(order) == "completed", f"en la tienda está {c.status(order)}")
+
+
+@part
+def never_sent(c: Circuit) -> None:
+    """Sale una parte y el resto se da de baja: Odoo dice "entregado", y no es cierto. Una persona."""
+    order = c.buy({"SLP-207": 3})
+    c.settled({order.id: "loaded"}, "llegó")
+    c.ship_some(order, 2, give_up=True)
+    board = c.until(lambda board: order.id in cases(board), "avisó")
+    [case] = [case for case in board["cases"] if case["order"] == order.id]
+    expect(case["reason"] == "shipped_short", f"el motivo es {case['reason']}")
+    expect(case["facts"]["codes"] == ["SLP-207"], f"dice que faltan {case['facts']}")
+    expect(c.status(order) == "processing", "lo completó igual")
+
+
+@part
+def cancelled_there(c: Circuit) -> None:
+    """Lo cancelan en Odoo: en la tienda sigue cobrado, así que lo mira una persona."""
+    order = c.buy({"SLP-208": 1})
+    c.settled({order.id: "loaded"}, "llegó")
+    offered = c.in_shop("SLP-208")["stock_quantity"]
+    as_admin("sale.order", "action_cancel", [c.sale(order)["id"]])
+    board = c.until(lambda board: order.id in cases(board), "avisó")
+    [case] = [case for case in board["cases"] if case["order"] == order.id]
+    expect(case["reason"] == "cancelled_in_warehouse", f"el motivo es {case['reason']}")
+    expect(c.status(order) == "processing", "tocó el pedido de la tienda")
+    c.still_sold(order, offered)
+
+
+@part
+def delivery_cancelled(c: Circuit) -> None:
+    """Cancelan el despacho y no el pedido: Odoo no dice nada, y así no sale nunca. Una persona."""
+    order = c.buy({"SLP-208": 2})
+    c.settled({order.id: "loaded"}, "llegó")
+    offered = c.in_shop("SLP-208")["stock_quantity"]
+    as_admin("stock.picking", "action_cancel", deliveries(c.sale(order)["name"]))
+    board = c.until(lambda board: order.id in cases(board), "avisó")
+    [case] = [case for case in board["cases"] if case["order"] == order.id]
+    expect(case["reason"] == "delivery_cancelled", f"el motivo es {case['reason']}")
+    expect(c.status(order) == "processing", "tocó el pedido de la tienda")
+    c.still_sold(order, offered)
+
+
+class Till:
+    """Anota cada venta con su hora, y se fija que la tienda nunca ofrezca de más ni de menos."""
+
+    LATE = 40  # segundos que puede tardar en verse una venta de mostrador
+
+    def __init__(self, circuit: Circuit, codes: list[str]):
+        self.circuit = circuit
+        stock = circuit.on_sale()
+        self.start = {code: stock[code] for code in codes}
+        self.sales: list[
+            list
+        ] = []  # código, unidades, si fue por mostrador, cuándo empezó y terminó
+
+    def sell(self, code: str, count: int, counter: bool, work: Callable[[], object]) -> object:
+        sale = [code, count, counter, time.monotonic(), None]
+        self.sales.append(sale)
+        made = work()
+        sale[4] = time.monotonic()
+        return made
+
+    def look(self) -> str | None:
+        """Una mirada a la tienda. Devuelve qué está mal."""
+        began = time.monotonic()
+        shows = self.circuit.on_sale()  # solo la tienda: Odoo está apagado un rato
+        ended = time.monotonic()
+        for code, start_with in self.start.items():
+            mine = [sale for sale in list(self.sales) if sale[0] == code]
+            sure = sum(
+                count
+                for _, count, counter, _, done in mine
+                if done and done < began - (self.LATE if counter else 0)
+            )
+            maybe = sum(count for _, count, _, since, _ in mine if since < ended)
+            if not start_with - maybe <= shows[code] <= start_with - sure:
+                return f"{code}: muestra {shows[code]}, y tenía que estar entre" + (
+                    f" {start_with - maybe} y {start_with - sure}"
+                )
+        return None
+
+
+@part
+def never_more_than_there_is(c: Circuit) -> None:
+    """Un corte con compras y, al volver, mostrador y tienda a la vez: nunca se ofrece lo que no hay."""
+    codes = ["CLO-804", "CLO-805", "TOL-605"]
+    c.until(lambda board: not board["waiting"], "no queda nada de antes")
+    for code in codes:
+        c.shows(code, int(c.free(code)))
+    till, wrong, over = Till(c, codes), [], threading.Event()
+
+    def watch() -> int:
+        """Mira todo el tiempo, y dice cuántas veces miró."""
+        looks = 0
+        with Circuit() as eyes:
+            till.circuit = eyes
+            while not over.is_set():
+                if problem := till.look():
+                    wrong.append(problem)
+                looks += 1
+                time.sleep(0.2)
+        return looks
+
+    def buy_one(code: str, count: int = 1, how: str = "cod") -> ShopOrder:
+        with Circuit() as hands:
+            return till.sell(code, count, False, lambda: hands.buy({code: count}, how=how))
+
+    watchers = ThreadPoolExecutor(1)
+    watcher = watchers.submit(watch)
+    try:
+        start.docker_compose("stop", "warehouse")
+        try:
+            orders = [buy_one(code, 2) for code in codes]
+            unpaid = [buy_one(code, 1, "bacs") for code in codes]
+            c.change(orders[0], "completed")  # lo entregaron en mano, y Odoo no lo sabe
+            c.until(lambda board: "warehouse" in board["down"], "se dio cuenta")
+        finally:
+            start.docker_compose("up", "-d", "--wait", "warehouse")
+        with ThreadPoolExecutor(2) as pool:
+            bought = pool.map(buy_one, codes * 3)
+            for code in codes * 2:
+                till.sell(code, 1, True, lambda code=code: sell_at_the_counter(code))
+            orders += bought
+        c.confirmed(orders)
+        for order in unpaid:  # llegó la transferencia
+            c.change(order, "processing")
+        c.confirmed(unpaid)
+        for code in codes:
+            c.shows(code, int(c.free(code)), Till.LATE)
+    finally:
+        over.set()
+        looks = watcher.result(30)  # si se rompió en el medio, no estuvo mirando
+        watchers.shutdown()
+    expect(looks > 60, f"miró solo {looks} veces")
+    expect(not wrong, f"{len(wrong)} veces mal. La primera: {wrong[:1]}")
+    for code in codes:
+        sold = sum(count for name, count, *_ in till.sales if name == code)
+        expect(c.free(code) == till.start[code] - sold, f"la cuenta de {code} no cierra")
+    (in_shop, in_odoo), stuck = c.products(), c.stuck_units()
+    first = [product["sku"] for product in CATALOG]
+    different = {
+        code: (in_shop[code], in_odoo[code], stuck[code])
+        for code in first
+        if in_shop[code] != max(in_odoo[code] - stuck[code], 0)
+    }
+    expect(not different, f"de los {len(first)} productos, no coinciden {different}")
+
+
+@part
+def the_night(c: Circuit) -> None:
+    """Algo que nadie avisó: uno repetido a mano, uno borrado y un producto en un solo lado. Los tres."""
+    twice, erased = c.buy({"LGT-501": 1}), c.buy({"LGT-501": 1})
+    c.settled({twice.id: "loaded", erased.id: "loaded"}, "llegaron")
+    c.check()
+    before = {(case["order"], case["product"]) for case in c.board()["cases"]}
+
+    copied = {"client_order_ref": f"WEB-{twice.id}"}
+    [again] = as_admin("sale.order", "copy", [c.sale(twice)["id"]])
+    as_admin("sale.order", "write", [again], copied)
+    product = {"name": "Forgotten lamp", "default_code": "LAMP-N", "type": "consu"}
+    as_admin("product.product", "create", [product | {"list_price": 10}])
+    start.docker_compose("stop", "clock")  # sin el reloj, la tienda no avisa
+    try:
+        c.wordpress(f"wc_get_order({erased.id})->delete(true);")
+        c.wordpress("as_unschedule_all_actions('woocommerce_deliver_webhook_async');")
+    finally:
+        start.docker_compose("up", "-d", "clock")
+    time.sleep(20)
+    now = {(case["order"], case["product"]) for case in c.board()["cases"]}
+    expect(now == before, f"se enteró antes: {now - before}")
+
+    found = c.check()
+    expect(found["again"] == 2, f"mandó a revisar {found['again']}")
+    reasons = {
+        case["order"] or case["product"]: case["reason"]
+        for case in c.board()["cases"]
+        if (case["order"], case["product"]) not in before
+    }
+    expected = {twice.id: "repeated", erased.id: "gone_from_shop", "LAMP-N": "missing_in_shop"}
+    expect(reasons == expected, f"encontró {reasons}")
+
+
+@part
+def letters(c: Circuit) -> None:
+    """Un corte largo son dos mails, y tres pedidos con el mismo problema, uno."""
+    down, up = len(c.mails("depósito no anda")), len(c.mails("depósito volvió"))
+    start.docker_compose("stop", "warehouse")
+    try:
+        c.until(lambda board: "warehouse" in board["down"], "se dio cuenta")
+        time.sleep(25)
+        expect(len(c.mails("depósito no anda")) == down + 1, "no avisó del corte")
+    finally:
+        start.docker_compose("up", "-d", "--wait", "warehouse")
+    c.everything_works()
+    c.new_in_the_shop("LAMP-Z")
+    orders = [c.buy({"LAMP-Z": 1}) for _ in range(3)]
+    c.until(lambda board: ids(orders) <= cases(board), "los tres esperan a una persona")
+    began = time.monotonic()
+    while not (found := c.mails("LAMP-Z")):
+        expect(time.monotonic() - began < 90, "no avisó de los pedidos")
+        time.sleep(1)
+    time.sleep(5)
+    found = c.mails("LAMP-Z")
+    expect(len(found) == 1, f"mandó {len(found)} mails por lo mismo")
+    missing = [order.id for order in orders if str(order.id) not in found[0]["text"]]
+    expect(not missing, f"el mail no nombra a {missing}")
+    expect(len(c.mails("depósito volvió")) == up + 1, "no avisó que volvió")
+    expect(len(c.mails("depósito no anda")) == down + 1, "avisó dos veces del mismo corte")
 
 
 # --- Correrlas --------------------------------------------------------------------------------

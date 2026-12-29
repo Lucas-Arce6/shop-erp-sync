@@ -1,7 +1,8 @@
 """La ventanilla: recibe los avisos de la tienda, los anota y contesta en el acto.
 
 - De la tienda: `POST /shop/notices`. Tiene que venir firmado con el secreto que comparten.
-- De la persona, desde esta compu: `GET /api/board`, `POST /api/orders/{id}/again` y `/close`.
+- De la persona, desde esta compu: `GET /api/board`, `POST /api/orders/{id}/again` y `/close`,
+  `POST /api/products/{code}/close` y `POST /api/check`.
 - `GET /healthz`, para saber si anda.
 
 El pedido lo mira después el que trabaja (`worker.py`). Del aviso se usa solo el número: cómo está el
@@ -40,6 +41,7 @@ def printable(text: str) -> str:
 
 Limits = StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
 OrderId = Annotated[int, Path(ge=1, le=MAX_ID)]
+Code = Annotated[str, Path(max_length=200)]
 
 
 class Closing(BaseModel):
@@ -134,6 +136,18 @@ def create_app(notebook: Notebook, secret: str, hosts: Sequence[str] = HOSTS) ->
         if not notebook.close(order_id, closing.note):
             raise HTTPException(404, "nothing_open")
         return {"order": order_id}
+
+    @app.post("/api/products/{code:path}/close")  # un código puede traer una barra
+    def close_product(code: Code, closing: Closing) -> dict:
+        if not notebook.close_product(code, closing.note):
+            raise HTTPException(404, "nothing_open")
+        return {"product": code}
+
+    @app.post("/api/check")
+    def check() -> dict:
+        """Hacer ahora el control de la noche. Lo hace el que trabaja, apenas se desocupa."""
+        notebook.want_check()
+        return {"asked": True}
 
     @app.get("/healthz")
     def healthz() -> dict:

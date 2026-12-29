@@ -121,7 +121,16 @@ def hub_key() -> dict[str, str]:
     return {"key": key, "expires": until.date().isoformat()}
 
 
+def no_text_messages():
+    """Los SMS al cliente son pagos. Sin esto, el primer despacho pregunta si se quieren mandar."""
+    if not env.company.has_received_warning_stock_sms:  # si alguien ya contestó, queda lo que dijo
+        env.company.write(
+            {"has_received_warning_stock_sms": True, "stock_text_confirmation": False}
+        )
+
+
 set_up_company()
+no_text_messages()
 add_products()
 add_customers()
 key = hub_key()

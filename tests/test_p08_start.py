@@ -114,7 +114,8 @@ def keys(tmp_path) -> Path:
 def save(keys: Path, days: int) -> None:
     keys.parent.mkdir(exist_ok=True)
     until = (TODAY + timedelta(days=days)).isoformat()
-    keys.write_text(json.dumps({"key": SECRET, "expires": until}), "utf-8")
+    key = {"key": SECRET, "expires": until, "setup": start.SETUP}
+    keys.write_text(json.dumps(key), "utf-8")
 
 
 # --- El orden, y qué se saltea
@@ -135,7 +136,7 @@ def test_first_start_does_everything_in_order(keys):
     prepare_shop(docker)
     assert docker.done == ["wordpress", "woocommerce", "shop data"]
     prepare_hub(docker)
-    assert {"hub", "worker", "clock"} <= docker.up
+    assert {"hub", "worker", "clock", "mail"} <= docker.up
 
 
 def test_second_start_installs_nothing(keys):
@@ -200,6 +201,20 @@ def test_key_about_to_expire_is_renewed(keys, days, renewed):
     assert warehouse_key(keys) == (f"{SECRET}-2" if renewed else SECRET)
 
 
+@pytest.mark.parametrize("setup", [{}, {"setup": start.SETUP - 1}])
+def test_an_old_setup_runs_again(keys, setup):
+    """Un depósito armado con una versión anterior: se completa lo que falta, sin instalar nada."""
+    docker = FakeDocker()
+    prepare_warehouse(docker, keys, TODAY)
+    docker.done.clear()
+    old = {"key": SECRET, "expires": (TODAY + timedelta(days=80)).isoformat()}
+    keys.write_text(json.dumps(old | setup), "utf-8")
+    prepare_warehouse(docker, keys, TODAY)
+    assert docker.done == ["warehouse data"]
+    prepare_warehouse(docker, keys, TODAY)
+    assert docker.done == ["warehouse data"]  # y una sola vez
+
+
 def test_asking_for_the_key_too_early_says_what_to_do(keys):
     with pytest.raises(StartProblem, match=r"start\.py"):
         warehouse_key(keys)
@@ -262,6 +277,10 @@ def test_no_key_of_the_circuit_is_shown_when_something_fails(monkeypatch, tmp_pa
         (
             "Bind for 127.0.0.1:8090 failed: port is already allocated",
             r"puerto 8090.*HUB_PORT",
+        ),
+        (
+            "Bind for 127.0.0.1:8025 failed: port is already allocated",
+            r"puerto 8025.*MAIL_PORT",
         ),
         ("algo que nunca vimos", "algo que nunca vimos"),
     ],
@@ -329,13 +348,13 @@ def names_in(example: str) -> set[str]:
 def test_circuit_listens_only_on_this_computer_with_fixed_versions():
     compose = (HERE / "compose.yaml").read_text("utf-8")
     ports = re.findall(r'ports: \["(.+?)"\]', compose)
-    assert len(ports) == 3 and all(port.startswith("127.0.0.1:") for port in ports)
+    assert len(ports) == 4 and all(port.startswith("127.0.0.1:") for port in ports)
     assert "network_mode" not in compose
     images = re.findall(r"^\s+image: (\S+)", compose, re.MULTILINE)
     images = [image for image in images if not image.startswith("shop-erp-sync-")]  # las de acá
     for dockerfile in (HERE / "circuit" / "shop" / "Dockerfile", HERE / "Dockerfile"):
         images += re.findall(r"^FROM (\S+)", dockerfile.read_text("utf-8"), re.MULTILINE)
-    assert len(images) == 6
+    assert len(images) == 7
     assert all(re.search(r":\D*\d+\.\d+", image) for image in images), images
 
 
@@ -357,6 +376,7 @@ def test_each_program_gets_only_the_keys_it_uses():
 
     assert keys_of("hub") == {"HUB_DB_PASSWORD", "SHOP_HOOK_SECRET"}
     assert keys_of("worker") == {"HUB_DB_PASSWORD", "SHOP_API_KEY", "SHOP_API_SECRET"}
+    assert keys_of("mail") == set()
 
 
 @pytest.fixture

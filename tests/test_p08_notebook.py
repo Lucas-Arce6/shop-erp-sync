@@ -227,3 +227,165 @@ def test_opening_it_again_keeps_everything(notebook, clock):
     again = Notebook(notebook.engine.url.render_as_string(hide_password=False), clock)
     assert again.board()["cases"] == notebook.board()["cases"]
     again.shut()
+
+
+# --- Lo que se mueve en Odoo
+
+
+def test_a_move_in_the_warehouse_asks_once(notebook):
+    for order_id in (42, 43, 44):
+        notebook.notice(order_id, "order.created")
+        work(notebook, LOADED)
+    assert notebook.moved({42: "full", 43: "cancel", 44: None}) == 2
+    assert [work(notebook, LOADED) for _ in range(3)] == [42, 43, None]
+    assert notebook.moved({42: "full", 43: "cancel", 44: None}) == 0  # ya se sabía
+    assert notebook.moved({43: "draft"}) == 0  # lo está rehaciendo una persona
+    # Faltaba mercadería y le armaron otra entrega: ya no hay nada que resolver. Y otra vez, al salir.
+    assert notebook.moved({42: None}) == 1
+    assert work(notebook, LOADED) == 42
+    assert notebook.moved({42: "full"}) == 1
+    assert notebook.moved({999: "full"}) == 0  # uno que no conocemos
+
+
+def test_an_order_waiting_its_retry_is_not_hurried(notebook):
+    notebook.notice(42, "order.created")
+    work(notebook, LOADED)
+    notebook.moved({42: "full"})
+    with notebook.take() as job:
+        job.later(3600, "warehouse: se rompió")
+    assert notebook.moved({42: "full"}) == 0
+    assert work(notebook, LOADED) is None
+
+
+def test_knows_which_ones_are_still_in_the_warehouse(notebook):
+    ends = {41: "new", 42: "loaded", 43: "shipped", 44: "cancelled", 45: "nothing"}
+    for order_id, state in ends.items():
+        notebook.notice(order_id, "order.created")
+        with notebook.take() as job:
+            job.saw("cancelled" if state == "cancelled" else "processing", None, "a")
+            job.done(Visit(state))
+    assert notebook.waiting_to_ship() == {42}
+    # Uno cancelado en Odoo que en la tienda sigue pagado: lo pueden rehacer.
+    notebook.notice(44, "order.updated")
+    with notebook.take() as job:
+        job.saw("processing", None, "a")
+        job.done(Visit("cancelled"))
+    assert notebook.waiting_to_ship() == {42, 44}
+
+
+def test_orders_that_hold_units(notebook):
+    """Los que la tienda da por completados y no están en Odoo, y los que resolvió una persona."""
+    for order_id, state in ((41, "new"), (42, "loaded"), (43, "shipped")):
+        notebook.notice(order_id, "order.created")
+        with notebook.take() as job:
+            job.saw("completed", None, "a")
+            job.done(Visit(state))
+    assert notebook.unloaded() == {41}
+    notebook.notice(42, "order.updated")
+    notebook.notice(45, "order.created")  # este ni siquiera se miró
+    assert notebook.unloaded() == {41, 45}
+    work(notebook, LOADED)
+    work(notebook, LOADED)
+    notebook.notice(41, "order.updated")
+    work(notebook, UNKNOWN)
+    assert notebook.resolved([41, 42]) == set()
+    notebook.close(41, "Lo cargué a mano")
+    assert notebook.resolved([41, 42]) == {41}
+    notebook.notice(41, "order.updated")
+    work(notebook, Visit("by_hand", reason="changed_after_closing"), mark="b")
+    assert notebook.resolved([41, 42]) == set()  # cambió: hasta que lo vuelvan a mirar, no se sabe
+
+
+# --- Los productos
+
+NO_PRICE = ("no_price", {})
+REFUSED = ("shop_said_no", {"message": "no"})
+MISSING = ("missing_in_shop", {})
+
+
+def products(notebook: Notebook) -> list[tuple[str, str]]:
+    return [(case["product"], case["reason"]) for case in notebook.board()["cases"]]
+
+
+def test_a_product_has_one_open_case(notebook):
+    for _ in range(3):
+        notebook.product_problems({"SPK-001": NO_PRICE}, night=False)
+    assert products(notebook) == [("SPK-001", "no_price")]
+    notebook.product_problems({"SPK-001": REFUSED}, night=False)
+    assert products(notebook) == [("SPK-001", "shop_said_no")]
+    assert events(notebook) == ["product_needs_person", "product_needs_person"]
+
+
+def test_a_product_case_closes_by_itself(notebook):
+    notebook.product_problems({"SPK-001": NO_PRICE, "LMP-001": NO_PRICE}, night=False)
+    notebook.product_problems({"LMP-001": NO_PRICE}, night=False)
+    assert products(notebook) == [("LMP-001", "no_price")]
+    assert notebook.board()["recent"][0]["facts"] == {"product": "SPK-001", "reason": "no_price"}
+
+
+def test_missing_ones_open_only_at_night(notebook):
+    notebook.product_problems({"SPK-001": MISSING}, night=False)
+    assert products(notebook) == []
+    notebook.product_problems({"SPK-001": MISSING}, night=True)
+    assert products(notebook) == [("SPK-001", "missing_in_shop")]
+    notebook.product_problems({"SPK-001": MISSING}, night=False)
+    assert products(notebook) == [("SPK-001", "missing_in_shop")]  # de día no se cierra solo
+    notebook.product_problems({}, night=False)
+    assert products(notebook) == []  # y apenas aparece en el otro lado, sí
+
+
+def test_a_product_closed_by_hand_is_not_told_again(notebook):
+    notebook.product_problems({"SPK-001": MISSING}, night=True)
+    assert notebook.close_product("SPK-001", "Es solo para el mostrador")
+    assert not notebook.close_product("SPK-001", "ya estaba cerrado")
+    assert not notebook.close_product("LMP-001", "nunca tuvo nada")
+    notebook.product_problems({"SPK-001": MISSING}, night=True)
+    assert products(notebook) == []
+    notebook.product_problems({"SPK-001": NO_PRICE}, night=False)  # esto es otra cosa
+    assert products(notebook) == [("SPK-001", "no_price")]
+
+
+def test_a_solved_product_that_breaks_again_is_told(notebook):
+    notebook.product_problems({"SPK-001": NO_PRICE}, night=False)
+    notebook.close_product("SPK-001", "Le pongo el precio mañana")
+    notebook.product_problems({}, night=False)  # se lo pusieron
+    notebook.product_problems({"SPK-001": NO_PRICE}, night=False)  # y se lo volvieron a sacar
+    assert products(notebook) == [("SPK-001", "no_price")]
+
+
+def test_closing_a_product_needs_a_note(notebook):
+    notebook.product_problems({"SPK-001": NO_PRICE}, night=False)
+    with pytest.raises(ValueError, match="motivo"):
+        notebook.close_product("SPK-001", " ")
+
+
+def test_a_case_is_of_an_order_or_of_a_product(notebook):
+    notebook.notice(42, "order.created")
+    row = "INSERT INTO cases (order_id, product, reason, facts, opened) VALUES ({}, 'x', '{{}}', :now)"
+    for owner in ("NULL, NULL", "42, 'SPK-001'"):
+        with (
+            pytest.raises(DatabaseError, match="an_order_or_a_product"),
+            notebook.engine.begin() as connection,
+        ):
+            connection.execute(text(row.format(owner)), {"now": "2026-12-28 12:00:00"})
+
+
+def test_a_change_in_a_product_goes_to_the_history(notebook):
+    notebook.changed_product("SPK-001", "new_stock", "10", "9")
+    [row] = notebook.board()["recent"]
+    assert (row["what"], row["order"]) == ("new_stock", None)
+    assert row["facts"] == {"product": "SPK-001", "before": "10", "after": "9"}
+
+
+def test_the_board_knows_when_it_looked_and_checked(notebook, clock):
+    board = notebook.board()
+    assert (board["looked"], board["last_check"], notebook.last_check()) == (None, None, None)
+    notebook.looked()
+    notebook.checked(orders=40, products=60, again=2, fixed=1)
+    board = notebook.board()
+    assert board["looked"] == clock()
+    assert board["last_check"] == {
+        "made": clock(), "orders": 40, "products": 60, "again": 2, "fixed": 1,
+    }  # fmt: skip
+    clock.forward(60)
+    assert notebook.last_check() == board["last_check"]["made"]

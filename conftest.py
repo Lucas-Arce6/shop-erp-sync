@@ -68,3 +68,14 @@ def fake():
     from p08_samples import stocked
 
     return stocked()
+
+
+@pytest.fixture
+def shop(clock):
+    """Una tienda de mentira que vende eso mismo, y al mismo precio."""
+    from fake_shop import FakeShop
+
+    opened = FakeShop(clock)
+    opened.sells("SPK-001", 100, "1500.00")
+    opened.sells("LMP-001", 100, "999.00")
+    return opened

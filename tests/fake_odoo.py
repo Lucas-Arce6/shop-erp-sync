@@ -16,13 +16,17 @@ FIELDS = {
         "name", "email", "phone", "street", "city", "zip", "state_id", "country_id", "parent_id",
         "type", "shop_key", "active", "email_normalized",
     },
-    "product.product": {"default_code", "name", "list_price", "free_qty", "active"},
+    "product.product": {
+        "default_code", "name", "list_price", "free_qty", "active", "qty_available", "outgoing_qty",
+        "is_storable", "sale_ok",
+    },
     "sale.order": {
         "name", "partner_id", "partner_shipping_id", "client_order_ref", "shop_key", "order_line",
-        "state", "amount_total", "currency_id", "note",
+        "state", "amount_total", "currency_id", "note", "delivery_status", "create_date",
     },
     "sale.order.line": {
-        "order_id", "product_id", "product_uom_qty", "price_unit", "display_type",
+        "order_id", "product_id", "product_uom_qty", "price_unit", "display_type", "qty_delivered",
+        "qty_delivered_method",
     },
     "stock.move": {
         "product_id", "state", "sale_line_id.order_id", "quantity", "location_dest_usage",
@@ -49,7 +53,12 @@ def matches(row: dict, domain: list) -> bool:
             return left and right if term == "&" else left or right
         field, operator, value = term
         have = row.get(field, False)
-        return {"=": lambda: have == value, "in": lambda: have in value}[operator]()
+        return {
+            "=": lambda: have == value,
+            "!=": lambda: have != value,
+            "in": lambda: have in value,
+            ">=": lambda: have >= value,
+        }[operator]()
 
     terms, result = list(domain), True
     while terms:
@@ -82,7 +91,19 @@ class FakeOdoo:
 
     def product(self, code: str, price: float = 0.0, free: float = 100) -> int:
         values = {"default_code": code, "name": code, "list_price": price, "free_qty": free}
-        return self.add("product.product", values | {"active": True})
+        values |= {"qty_available": free, "outgoing_qty": 0, "is_storable": code != "SHIPPING"}
+        return self.add("product.product", values | {"active": True, "sale_ok": True})
+
+    def stock(self, code: str) -> dict:
+        """El producto con ese código, para mirarlo o cambiarle algo."""
+        [found] = [row for row in self.rows("product.product") if row["default_code"] == code]
+        return found
+
+    def counter_sale(self, code: str, count: int) -> None:
+        """Alguien se lo lleva del mostrador."""
+        product = self.stock(code)
+        product["free_qty"] -= count
+        product["qty_available"] -= count
 
     def partner(self, **values) -> int:
         return self._create_partner({"parent_id": False, "shop_key": False} | values)
@@ -91,17 +112,100 @@ class FakeOdoo:
         if model == "sale.order.line":  # viven adentro de cada pedido
             orders = self.tables["sale.order"].values()
             return [
-                {"id": 0, "order_id": order["id"], "display_type": False} | line
+                {"id": 0, "order_id": order["id"], "display_type": False}
+                | line
+                | self._delivered(order["id"], line["product_id"])
                 for order in orders
                 for line in order["order_line"]
             ]
         return list(self.tables[model].values())
 
+    def _delivered(self, order_id: int, product_id: int) -> dict:
+        """Cuánto salió de un renglón. Lo que vuelve se resta. El envío no es mercadería."""
+        if self.tables["product.product"][product_id]["default_code"] == "SHIPPING":
+            return {"qty_delivered_method": "manual", "qty_delivered": 0}
+        done = [
+            move["wanted"] if move["location_dest_usage"] == "customer" else -move["wanted"]
+            for move in self.rows("stock.move")
+            if (move[OF_ORDER], move["product_id"], move["state"]) == (order_id, product_id, "done")
+        ]
+        return {"qty_delivered_method": "stock_move", "qty_delivered": sum(done)}
+
+    def _first_move(self, order_id: int) -> dict:
+        return next(move for move in self.rows("stock.move") if move[OF_ORDER] == order_id)
+
+    def _another(self, move: dict, **changes) -> dict:
+        """Otro movimiento del mismo renglón."""
+        values = {name: value for name, value in move.items() if name != "id"}
+        return self.tables["stock.move"][self.add("stock.move", values | changes)]
+
+    def ship_some(self, order_id: int, count: int, give_up: bool = False) -> None:
+        """Salen `count` unidades del primer renglón. El resto espera o, con `give_up`, se da de baja."""
+        move = self._first_move(order_id)
+        rest = self._another(move, wanted=move["wanted"] - count)
+        move |= {"wanted": count, "state": "done"}
+        product = self.tables["product.product"][move["product_id"]]
+        product["qty_available"] -= count
+        product["outgoing_qty"] -= count
+        if give_up:
+            rest["state"] = "cancel"
+            self._let_go(rest)
+
+    def ask_for_the_rest(self, order_id: int) -> None:
+        """Alguien arma otra entrega con lo que se había dado de baja."""
+        [gone] = [
+            move
+            for move in self.rows("stock.move")
+            if (move[OF_ORDER], move["state"]) == (order_id, "cancel")
+        ]
+        self._another(gone, state="assigned")
+        product = self.tables["product.product"][gone["product_id"]]
+        product["free_qty"] -= gone["wanted"]
+        product["outgoing_qty"] += gone["wanted"]
+
+    def give_back(self, order_id: int, count: int) -> None:
+        """El cliente devuelve algo que ya había salido."""
+        move = self._first_move(order_id)
+        self._another(move, wanted=count, state="done", location_dest_usage="internal")
+        product = self.tables["product.product"][move["product_id"]]
+        product["free_qty"] += count
+        product["qty_available"] += count
+
+    def cancel(self, order_id: int) -> None:
+        """Alguien lo cancela desde Odoo."""
+        self._cancel(self.tables["sale.order"][order_id])
+
+    def cancel_delivery(self, order_id: int) -> None:
+        """Alguien cancela el despacho, y el pedido queda confirmado."""
+        for move in self.rows("stock.move"):
+            if move[OF_ORDER] == order_id:
+                move["state"] = "cancel"
+                self._let_go(move)
+
+    def reopen(self, order_id: int) -> None:
+        """Uno cancelado vuelve a ser un presupuesto."""
+        self.tables["sale.order"][order_id]["state"] = "draft"
+
+    def confirm(self, order_id: int) -> None:
+        self._confirm(self.tables["sale.order"][order_id])
+
+    def by_hand(self, reference: str) -> int:
+        """Alguien carga un pedido a mano, y le pone la referencia de la tienda."""
+        values = {"client_order_ref": reference, "shop_key": False, "order_line": []}
+        number = self._create_order(values)
+        self._confirm(self.tables["sale.order"][number])
+        return number
+
     def ship(self, order_id: int, only: int | None = None) -> None:
         """El depósito lo despacha. Con `only`, salen los primeros renglones y el resto espera."""
         moves = [move for move in self.rows("stock.move") if move[OF_ORDER] == order_id]
         for move in moves[:only]:
+            if move["state"] in ("done", "cancel"):
+                continue
             move["state"] = "done"
+            product = self.tables["product.product"][move["product_id"]]
+            product["qty_available"] -= move["wanted"]
+            product["outgoing_qty"] -= move["wanted"]
 
     # --- La puerta de entrada
 
@@ -165,9 +269,24 @@ class FakeOdoo:
 
     def _shown(self, row: dict, field: str) -> Any:
         value = row.get(field, False)
+        if field == "delivery_status":
+            return self._delivery(row)
         if field == "currency_id":
             return [1, value]
         return [value, f"#{value}"] if field in LINKS and value else value
+
+    def _delivery(self, order: dict) -> str | bool:
+        """Cómo va la entrega. Ojo: es "full" aunque una parte se haya dado de baja."""
+        states = {
+            move["state"] for move in self.rows("stock.move") if move[OF_ORDER] == order["id"]
+        }
+        if order["state"] == "cancel" or states == {"cancel"}:  # aunque el pedido siga en pie
+            return "cancel"
+        if not states:
+            return False
+        if "done" not in states:
+            return "pending"
+        return "partial" if states - {"done", "cancel"} else "full"
 
     # --- Las reglas
 
@@ -197,6 +316,7 @@ class FakeOdoo:
         total = round(sum(line["price_unit"] * line["product_uom_qty"] for line in lines), 2)
         number = len(self.tables["sale.order"]) + 1
         computed = {"name": f"S{number:05}", "state": "draft", "amount_total": total}
+        computed["create_date"] = "2026-12-28 15:00:00"
         computed["currency_id"] = self.currency
         return self.add("sale.order", values | computed | {"order_line": lines})
 
@@ -211,6 +331,7 @@ class FakeOdoo:
             wanted, free = line["product_uom_qty"], product["free_qty"]
             taken = min(wanted, max(free, 0))
             product["free_qty"] = free - wanted  # Odoo lo deja en negativo: vendió lo que no tiene
+            product["outgoing_qty"] += wanted
             state = (
                 "assigned" if taken == wanted else "partially_available" if taken else "confirmed"
             )
@@ -224,4 +345,10 @@ class FakeOdoo:
         for move in self.rows("stock.move"):
             if move[OF_ORDER] == order["id"] and move["state"] not in ("done", "cancel"):
                 move["state"] = "cancel"
-                self.tables["product.product"][move["product_id"]]["free_qty"] += move["wanted"]
+                self._let_go(move)
+
+    def _let_go(self, move: dict) -> None:
+        """Lo que ya no va a salir vuelve a estar libre."""
+        product = self.tables["product.product"][move["product_id"]]
+        product["free_qty"] += move["wanted"]
+        product["outgoing_qty"] -= move["wanted"]

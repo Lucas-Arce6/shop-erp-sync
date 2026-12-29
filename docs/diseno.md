@@ -166,7 +166,7 @@ Mirado en el código de las versiones que vamos a usar, salvo donde se dice otra
 | Pagado, o paga al recibir | Lo carga y lo confirma; Odoo reserva el stock |
 | Cancelado antes de despachar | Lo cancela en Odoo; si todavía no estaba cargado, no lo carga |
 | Odoo despachó todo | Lo pasa a completado en la tienda. Si despachó una parte, espera |
-| Cancelado después de despachar, o cancelado desde Odoo | Va a una persona: hay plata o mercadería que devolver |
+| Cancelado después de despachar, o cancelado desde Odoo (el pedido o su despacho) | Va a una persona: hay plata o mercadería que devolver |
 | Cambió después de cargado, trae cupón o devolución, o un código que Odoo no conoce | Va a una persona |
 | No alcanza el stock al llegar | Lo carga igual, porque el cliente ya compró, y avisa a una persona |
 
@@ -175,9 +175,11 @@ Mirado en el código de las versiones que vamos a usar, salvo donde se dice otra
 - **Importes:** los precios llevan el IVA adentro en los dos lados. Cada renglón va con lo que pagó el cliente, no con
   el precio de hoy, y el envío es un renglón más. Antes de confirmar se compara el total de Odoo con el de la tienda: si
   difieren en más de un centavo, no se confirma y va a una persona. En nuestra base, números exactos.
-- **El stock que se publica** es lo libre en Odoo **menos lo ya vendido en la web que Odoo todavía no confirmó**. Sin esa
-  resta, al volver de un corte la tienda mostraría unidades que ya tienen dueño. Antes de publicar, el hub pregunta si
-  hay pedidos nuevos, y después de cada pedido vuelve a mirar esos productos. En la duda, muestra de menos.
+- **El stock que se publica** es lo libre en Odoo **menos lo ya vendido en la web que Odoo no tiene apartado**, sea porque
+  todavía no lo confirmó o porque ahí lo cancelaron y nadie decidió qué hacer. Sin esa resta, al volver de un corte la
+  tienda mostraría unidades que ya tienen dueño. Lee
+  los pedidos dos veces, antes y después del stock: si uno entró o se canceló en el medio, sus productos quedan para la
+  mirada siguiente, 15 segundos más tarde.
 - **Lo que no se puede evitar:** si el mostrador y la web venden la última unidad en los mismos segundos, se vende dos
   veces. El hub no lo esconde: lo detecta y avisa. La prueba cuenta cuántas veces pasa.
 - **Sin vueltas en círculo:** cuando el hub cambia algo en la tienda, la tienda le avisa de su propio cambio. Como
@@ -190,11 +192,12 @@ Mirado en el código de las versiones que vamos a usar, salvo donde se dice otra
   - *Error que no se arregla solo* (un código que no existe): va a una persona de una.
   - *El hub apagado:* al prenderse, y cada 5 minutos, le pide a la tienda los pedidos cambiados desde la última vez, con
     un margen que se superpone. Si los avisos de la tienda se apagaron, los vuelve a prender y lo cuenta.
-- **El control nocturno** (3 de la mañana, o al prender si pasó más de un día) compara los pedidos de los últimos 30 días
+- **El control nocturno** (3 de la mañana, o al prender si se salteó uno) compara los pedidos de los últimos 30 días
   y todos los productos. Lo que tiene arreglo claro (falta un pedido, quedó viejo un precio o un stock) vuelve a la cola.
   Lo demás (un duplicado, un total distinto, un producto que falta) va a una persona. Manda un resumen por mail.
 - **Avisos por mail** a la casilla de prueba: un sistema lleva más de 5 minutos caído, volvió, algo necesita una
-  persona, y la clave de Odoo vence en 10 días. Un mail por problema, no uno por pedido.
+  persona, los dos sistemas andan pero hace más de 5 minutos que no se pueden comparar, y a la clave de Odoo le quedan
+  menos de 10 días. Un mail por problema, no uno por pedido.
 - **La base del hub** (Postgres): avisos recibidos, pedidos, equivalencias (este pedido de la tienda es aquel de Odoo),
   pendientes, casos para una persona, controles nocturnos y un **historial** al que solo se agrega. Odoo usa el mismo
   Postgres, en una base y con un usuario aparte: el hub nunca lee su base, siempre pasa por la API.

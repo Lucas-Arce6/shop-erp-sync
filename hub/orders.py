@@ -9,17 +9,20 @@ Que haya uno solo no quiere decir que siga igual: si en la tienda lo cambiaron d
 
 import html
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from hub.errors import Failed, Refused
 from hub.odoo import OdooClient
+from hub.shelf import SHIPPING
 from hub.shop import CENT, CURRENCY, ShopOrder
 
-SHIPPING = "SHIPPING"  # el producto de Odoo que representa el envío
+REFERENCE = "WEB-"  # con el número de la tienda: es lo que ve una persona en Odoo
 PAID = {"processing", "completed"}  # pagado, o paga al recibir
 NOT_CONFIRMED = {"draft", "sent"}
+Codes = tuple[str, ...]
 SHORT = {
     "confirmed",
     "partially_available",
@@ -37,11 +40,17 @@ class NeedsPerson(Exception):
 
 @dataclass(frozen=True)
 class Crossed:
-    """El pedido ya está en Odoo. `short` son los códigos que no alcanzan para despachar."""
+    """El pedido ya está en Odoo.
+
+    `sent` dice cuánto salió: "no", "part" (el resto espera), "all", "short" (el resto se dio de baja), o
+    "stopped" (cancelaron el despacho: así no va a salir nada).
+    `short` son los códigos que no alcanzan para despachar o, si salió incompleto, los que no salieron.
+    """
 
     order_id: int
     name: str
     short: tuple[str, ...]
+    sent: str = "no"
 
 
 def ready(order: ShopOrder) -> bool:
@@ -64,7 +73,8 @@ def carry(order: ShopOrder, odoo: OdooClient) -> Crossed:
     sale = find_sale(order, customer, delivery["id"], lines, odoo)
     if sale["state"] == "cancel":
         raise NeedsPerson("cancelled_in_warehouse", order=sale["name"])
-    same = {"address": same_address(delivery, address), "lines": same_lines(sale, lines, odoo)}
+    loaded = lines_of(sale, odoo)
+    same = {"address": same_address(delivery, address), "lines": same_lines(loaded, lines)}
     if changed := [what for what, is_same in same.items() if not is_same]:
         if sale["state"] in NOT_CONFIRMED:  # se cortó por la mitad, y todavía no reservó stock
             raise NeedsPerson("changed_before_confirming", order=sale["name"], changed=changed)
@@ -79,7 +89,9 @@ def carry(order: ShopOrder, odoo: OdooClient) -> Crossed:
         )
     if sale["state"] in NOT_CONFIRMED:
         confirm(sale, order, odoo)
-    return Crossed(sale["id"], sale["name"], short_of_stock(sale["id"], products, odoo))
+    sent, missing = shipment(sale, loaded, products)
+    short = missing or short_of_stock(sale["id"], products, odoo)
+    return Crossed(sale["id"], sale["name"], short, sent)
 
 
 def cancel(order_id: int, odoo: OdooClient) -> str | None:
@@ -207,27 +219,124 @@ def lines_in_odoo(order: ShopOrder, products: dict[str, int]) -> list[tuple[int,
     return lines
 
 
-def same_lines(sale: dict, lines: list[tuple[int, int, Decimal]], odoo: OdooClient) -> bool:
-    found = odoo.call(
+def lines_of(sale: dict, odoo: OdooClient) -> list[dict]:
+    """Los renglones que tiene en Odoo, con lo que ya salió de cada uno."""
+    return odoo.call(
         "sale.order.line",
         "search_read",
         domain=[["order_id", "=", sale["id"]], ["display_type", "=", False]],  # sin los títulos
-        fields=["product_id", "product_uom_qty", "price_unit"],
+        fields=[
+            "product_id",
+            "product_uom_qty",
+            "price_unit",
+            "qty_delivered",
+            "qty_delivered_method",
+        ],
     )
-    loaded = [
+
+
+def same_lines(loaded: list[dict], lines: list[tuple[int, int, Decimal]]) -> bool:
+    found = [
         (line["product_id"][0], line["product_uom_qty"], Decimal(str(line["price_unit"])))
-        for line in found
+        for line in loaded
     ]
-    return sorted(loaded) == sorted(lines)
+    return sorted(found) == sorted(lines)
+
+
+def shipment(sale: dict, loaded: list[dict], products: dict[str, int]) -> tuple[str, Codes]:
+    """Cuánto salió, y los códigos que se dieron de baja sin salir.
+
+    Odoo dice "entregado del todo" apenas no le queda nada pendiente, aunque una parte se haya dado de
+    baja. Por eso se comparan las cantidades. El envío no cuenta: no es mercadería.
+    """
+    if sale["delivery_status"] != "full":
+        return {"partial": "part", "cancel": "stopped"}.get(sale["delivery_status"], "no"), ()
+    behind = {
+        line["product_id"][0]
+        for line in loaded
+        if line["qty_delivered_method"] == "stock_move"
+        and line["qty_delivered"] < line["product_uom_qty"]
+    }
+    missing = tuple(code for code, product in products.items() if product in behind)
+    return ("short" if missing else "all"), missing
 
 
 def look_for_sale(order_id: int, odoo: OdooClient) -> list[dict]:
-    return odoo.call(
+    """El que cargó el hub: uno, o ninguno. Si hay otro vivo con la misma referencia, lo cargó una
+    persona, y de acá no se puede saber cuál vale."""
+    found = sales_of([order_id], odoo)[order_id]
+    alive = [sale for sale in found if sale["state"] != "cancel"]
+    if any(not sale["shop_key"] for sale in alive):
+        raise NeedsPerson("repeated", orders=[sale["name"] for sale in alive])
+    return [sale for sale in found if sale["shop_key"]]
+
+
+def sales_of(order_ids: Iterable[int], odoo: OdooClient) -> dict[int, list[dict]]:
+    """Lo que hay en Odoo de cada uno de estos pedidos de la tienda.
+
+    Se busca por la clave que pone el hub y también por la referencia: si una persona lo cargó a mano,
+    la clave no está.
+    """
+    found = {order_id: [] for order_id in order_ids}
+    if not found:
+        return found
+    rows = odoo.call(
         "sale.order",
         "search_read",
-        domain=[["shop_key", "=", str(order_id)]],
-        fields=["name", "state", "amount_total", "currency_id"],
+        domain=[
+            "|",
+            ["shop_key", "in", [str(order_id) for order_id in found]],
+            ["client_order_ref", "in", [f"{REFERENCE}{order_id}" for order_id in found]],
+        ],
+        fields=[
+            "name",
+            "state",
+            "amount_total",
+            "currency_id",
+            "shop_key",
+            "client_order_ref",
+            "delivery_status",
+        ],
     )
+    for row in rows:
+        number = row["shop_key"] or row["client_order_ref"].removeprefix(REFERENCE)
+        if number.isdecimal() and int(number) in found:
+            found[int(number)].append(row)
+    return found
+
+
+def loaded_since(since: datetime, odoo: OdooClient) -> set[int]:
+    """Los números de tienda de lo que cargó el hub desde entonces, y sigue sin cancelar."""
+    rows = odoo.call(
+        "sale.order",
+        "search_read",
+        domain=[
+            ["shop_key", "!=", False],
+            ["state", "!=", "cancel"],
+            ["create_date", ">=", f"{since.astimezone(UTC):%Y-%m-%d %H:%M:%S}"],
+        ],
+        fields=["shop_key"],
+    )
+    return {int(row["shop_key"]) for row in rows}
+
+
+def news(sales: list[dict]) -> str | None:
+    """La novedad del pedido que cargó el hub: lo cancelaron en Odoo ("cancel"), una persona lo está
+    rehaciendo ("draft"), cancelaron su despacho ("stopped"), o no le queda nada por salir ("full")."""
+    for sale in sales:
+        if sale["shop_key"]:
+            if sale["state"] == "cancel":
+                return "cancel"
+            if sale["state"] in NOT_CONFIRMED:
+                return "draft"
+            return {"cancel": "stopped", "full": "full"}.get(sale["delivery_status"])
+    return None
+
+
+def has_its_goods(sale: dict) -> bool:
+    """Si Odoo le tiene apartada la mercadería, o ya salió. Con el despacho cancelado, la da por libre."""
+    confirmed = sale["state"] not in {*NOT_CONFIRMED, "cancel"}
+    return confirmed and sale["delivery_status"] != "cancel"
 
 
 def find_sale(
@@ -242,7 +351,7 @@ def find_sale(
         "partner_id": customer,
         "partner_shipping_id": delivery,
         "shop_key": str(order.id),
-        "client_order_ref": f"WEB-{order.id}",
+        "client_order_ref": f"{REFERENCE}{order.id}",
         "order_line": [
             # El precio va escrito: es lo que pagó el cliente, aunque hoy en Odoo valga otra cosa.
             [0, 0, {"product_id": product, "product_uom_qty": count, "price_unit": float(unit)}]
