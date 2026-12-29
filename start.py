@@ -224,21 +224,28 @@ def check_keys() -> None:
         raise SystemExit(f"{what}: corré antes make_keys.py, que está al lado de este.")
 
 
-def main() -> None:
-    check_keys()
-    began = time.monotonic()
+def build(run: Run) -> None:
+    """La tienda y el depósito, armados y prendidos. Falta algo que los conecte."""
     with ThreadPoolExecutor() as pool:
         jobs = [
-            pool.submit(prepare_warehouse, docker_compose, keys_path(), date.today()),
-            pool.submit(prepare_shop, docker_compose),
+            pool.submit(prepare_warehouse, run, keys_path(), date.today()),
+            pool.submit(prepare_shop, run),
         ]
         problems = [job.exception() for job in jobs]
     for problem in problems:
         if problem and not isinstance(problem, StartProblem):
             raise problem
     if any(problems):
-        raise SystemExit("\n".join(dict.fromkeys(str(problem) for problem in problems if problem)))
+        raise StartProblem(
+            "\n".join(dict.fromkeys(str(problem) for problem in problems if problem))
+        )
+
+
+def main() -> None:
+    check_keys()
+    began = time.monotonic()
     try:
+        build(docker_compose)
         prepare_hub(docker_compose)
     except StartProblem as problem:
         raise SystemExit(str(problem)) from None

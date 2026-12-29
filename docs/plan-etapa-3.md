@@ -243,8 +243,8 @@ Las 22 de antes siguen. Se suman:
 - [x] A mano, en el navegador: despachar y cambiar un precio en Odoo, y mirar la tienda y la casilla.
 - [x] README en inglés y resumen en castellano: quién manda en cada dato, por qué se manda la diferencia, lo probado y
   lo que falta.
-- [ ] Todos los tests del taller juntos, `ruff` y revisión del agente `revisor`; arreglar lo que encuentre.
-- [ ] Exportar y PR 3 en `shop-erp-sync` (privado). ROADMAP, PROGRESO y push. El merge, con el OK de Lucas.
+- [x] Todos los tests del taller juntos, `ruff` y revisión del agente `revisor`; arreglar lo que encuentre.
+- [x] Exportar y PR 3 en `shop-erp-sync` (privado). ROADMAP, PROGRESO y push. El merge, con el OK de Lucas.
 
 ## Lo que Lucas va a ver al final
 Aprieta "Validar" en un despacho de Odoo y, antes de 30 segundos, el pedido figura completado en la tienda. Cambia un

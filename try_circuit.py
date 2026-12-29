@@ -43,6 +43,7 @@ from buy import SAMPLE_BUYER, Buyer, buy
 from hub.errors import NoAnswer, Refused, Trouble, ask, send
 from hub.orders import Crossed, NeedsPerson, carry
 from hub.shop import NOTICES, ORDERS, ShopOrder
+from hub.worker import Config
 from local import (
     address,
     as_admin,
@@ -866,6 +867,26 @@ class Till:
         return None
 
 
+# Cuánto se puede estar sin mirar. Un stock mal publicado dura hasta la próxima mirada del hub: con la mitad
+# de ese rato, alguna mirada lo agarra. No se cuentan las miradas, que dependen de la velocidad de la compu.
+BLIND = Config().look / 2
+
+
+def keep_looking(
+    look: Callable[[], None],
+    over: threading.Event,
+    now: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> float:
+    """Mira sin parar hasta `over`. Devuelve el rato más largo que pasó sin una mirada terminada."""
+    blind, last = 0.0, now()
+    while not over.is_set():
+        look()
+        blind, last = max(blind, now() - last), now()
+        sleep(0.2)
+    return blind
+
+
 @part
 def never_more_than_there_is(c: Circuit) -> None:
     """Un corte con compras y, al volver, mostrador y tienda a la vez: nunca se ofrece lo que no hay."""
@@ -875,17 +896,14 @@ def never_more_than_there_is(c: Circuit) -> None:
         c.shows(code, int(c.free(code)))
     till, wrong, over = Till(c, codes), [], threading.Event()
 
-    def watch() -> int:
-        """Mira todo el tiempo, y dice cuántas veces miró."""
-        looks = 0
+    def look() -> None:
+        if problem := till.look():
+            wrong.append(problem)
+
+    def watch() -> float:
         with Circuit() as eyes:
             till.circuit = eyes
-            while not over.is_set():
-                if problem := till.look():
-                    wrong.append(problem)
-                looks += 1
-                time.sleep(0.2)
-        return looks
+            return keep_looking(look, over)
 
     def buy_one(code: str, count: int = 1, how: str = "cod") -> ShopOrder:
         with Circuit() as hands:
@@ -915,10 +933,10 @@ def never_more_than_there_is(c: Circuit) -> None:
             c.shows(code, int(c.free(code)), Till.LATE)
     finally:
         over.set()
-        looks = watcher.result(30)  # si se rompió en el medio, no estuvo mirando
+        blind = watcher.result(30)  # si se rompió en el medio, no estuvo mirando
         watchers.shutdown()
-    expect(looks > 60, f"miró solo {looks} veces")
     expect(not wrong, f"{len(wrong)} veces mal. La primera: {wrong[:1]}")
+    expect(blind < BLIND, f"estuvo {blind:.1f} s sin mirar la tienda")
     for code in codes:
         sold = sum(count for name, count, *_ in till.sales if name == code)
         expect(c.free(code) == till.start[code] - sold, f"la cuenta de {code} no cierra")

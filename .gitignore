@@ -9,3 +9,6 @@ __pycache__/
 .env*
 !.env.example
 keys/
+
+# Las prácticas del examen de fallas, y lo que dijo cada conector
+exam/runs/

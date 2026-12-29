@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from hub.errors import ask, send
+from hub.errors import Refused, ask, send
 
 
 @dataclass(frozen=True)
@@ -37,18 +37,38 @@ SAMPLE_BUYER = Buyer(
 )
 
 
-def buy(shop_url: str, items: dict[str, int], how: str, buyer: Buyer, http: httpx.Client) -> int:
+def buy(
+    shop_url: str,
+    items: dict[str, int],
+    how: str,
+    buyer: Buyer,
+    http: httpx.Client,
+    skip_sold_out: bool = False,
+) -> int | None:
     """El número del pedido. `items` es código y cantidad; `how`, `"cod"` (paga al recibir) o `"bacs"`
-    (transferencia)."""
+    (transferencia).
+
+    Con `skip_sold_out`, si la tienda no deja agregar algo se lleva el resto. `None` es que se fue sin
+    comprar: no quedaba nada de lo que quería.
+    """
     store = f"{shop_url.rstrip('/')}/wp-json/wc/store/v1"
     # El carrito se reconoce por este pase, que la tienda da con la primera respuesta.
     pass_ = {"Cart-Token": send("shop", http, "GET", f"{store}/cart").headers["Cart-Token"]}
+    empty = True
     for sku, quantity in items.items():
         found = ask("shop", http, "GET", f"{store}/products", params={"sku": sku})
         if not found:
             raise LookupError(f"La tienda no tiene {sku}")
         item = {"id": found[0]["id"], "quantity": quantity}
-        send("shop", http, "POST", f"{store}/cart/add-item", headers=pass_, json=item)
+        try:
+            send("shop", http, "POST", f"{store}/cart/add-item", headers=pass_, json=item)
+        except Refused:
+            if not skip_sold_out:
+                raise
+        else:
+            empty = False
+    if empty:
+        return None
     address = {
         "first_name": buyer.first_name,
         "last_name": buyer.last_name,
@@ -65,4 +85,9 @@ def buy(shop_url: str, items: dict[str, int], how: str, buyer: Buyer, http: http
         "payment_method": how,
         "customer_note": buyer.note,
     }
-    return ask("shop", http, "POST", f"{store}/checkout", headers=pass_, json=order)["order_id"]
+    try:
+        return ask("shop", http, "POST", f"{store}/checkout", headers=pass_, json=order)["order_id"]
+    except Refused:
+        if not skip_sold_out:
+            raise
+        return None  # otro se llevó el último mientras este pagaba

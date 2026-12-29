@@ -56,7 +56,77 @@ def test_connects_without_the_slow_name(monkeypatch, tmp_path):
     assert sent == sign("GET", address, {}, "ck", "cs", nonce, timestamp)
 
 
+class FakeOdooPage:
+    """La pantalla de Odoo: hay que entrar con usuario y clave, y la entrada se vence."""
+
+    def __init__(self):
+        self.logins = 0
+        self.inside = False
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/web/session/authenticate":
+            self.logins += 1
+            self.inside = True
+            return httpx.Response(200, json={"result": {"uid": 2}})
+        if not self.inside:
+            return httpx.Response(200, json={"error": {"code": 100, "message": "Session Expired"}})
+        called = json.loads(request.content)["params"]
+        if called["method"] == "no":
+            return httpx.Response(200, json={"error": {"data": {"message": "falta stock"}}})
+        return httpx.Response(200, json={"result": called["args"]})
+
+
+@pytest.fixture
+def odoo_page(monkeypatch, tmp_path) -> FakeOdooPage:
+    page = FakeOdooPage()
+    client = httpx.Client(transport=httpx.MockTransport(page.answer))
+    monkeypatch.setattr(local.httpx, "Client", lambda **_: client)
+    monkeypatch.setattr(start, "HERE", tmp_path)
+    (tmp_path / ".env").write_text("WAREHOUSE_ADMIN_PASSWORD=abc\n", "utf-8")
+    monkeypatch.setenv("WAREHOUSE_PORT", tmp_path.name)  # cada test, su propio Odoo
+    monkeypatch.setattr(local, "address", lambda *_: f"http://{tmp_path.name.replace('_', '-')}")
+    return page
+
+
+def test_enters_odoo_only_once(odoo_page):
+    """Entrar tarda más de un segundo, y una venta de mostrador son cuatro pedidos."""
+    for number in range(4):
+        assert local.as_admin("res.partner", "search", number) == [number]
+    assert odoo_page.logins == 1
+
+
+def test_enters_again_when_the_session_expires(odoo_page):
+    local.as_admin("res.partner", "search")
+    odoo_page.inside = False
+    assert local.as_admin("res.partner", "search", 7) == [7]
+    assert odoo_page.logins == 2
+
+
+def test_what_odoo_refuses_is_said(odoo_page):
+    with pytest.raises(start.StartProblem, match="falta stock"):
+        local.as_admin("sale.order", "no")
+    assert odoo_page.logins == 1
+
+
 # --- El hub, adentro de su caja
+
+
+@pytest.mark.parametrize("url", [None, "http://wire:8090"])
+def test_the_warehouse_can_be_somewhere_else(monkeypatch, url):
+    """El examen pone un intermediario en el camino."""
+    asked = []
+
+    def stop(request: httpx.Request) -> httpx.Response:
+        asked.append(f"{request.url.scheme}://{request.url.netloc.decode()}")
+        raise KeyboardInterrupt
+
+    client = httpx.Client(transport=httpx.MockTransport(stop))
+    monkeypatch.setattr(run_hub, "warehouse_key", lambda: "key")
+    if url:
+        monkeypatch.setenv("WAREHOUSE_URL", url)
+    with pytest.raises(KeyboardInterrupt):
+        run_hub.warehouse(client).alive()
+    assert asked == [url or "http://warehouse:8069"]
 
 
 def test_the_key_is_read_each_time(tmp_path):
@@ -147,6 +217,7 @@ class FakeStore:
         self.cart: dict[int, int] = {}
         self.checkout: dict = {}
         self.ids = {"SPK-1": 15, "LMP-1": 16}
+        self.gone = False  # se agotó mientras pagaba
 
     def http(self) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(self.answer))
@@ -166,6 +237,8 @@ class FakeStore:
             self.cart[body["id"]] = body["quantity"]
             return httpx.Response(201, json={})
         assert path == "/checkout"
+        if self.gone:
+            return httpx.Response(409, json={"message": "It is out of stock"})
         self.checkout = body
         return httpx.Response(200, json={"order_id": 42, "status": "processing"})
 
@@ -188,6 +261,31 @@ def test_buying_more_than_there_is_is_refused_and_pays_nothing():
     with pytest.raises(Refused, match="Not enough"):
         buy("http://localhost:8080", {"SPK-1": 6}, "cod", SAMPLE_BUYER, store.http())
     assert not store.checkout
+
+
+def test_takes_the_rest_when_something_is_sold_out():
+    store = FakeStore()
+    items = {"SPK-1": 6, "LMP-1": 1}
+    url = "http://localhost:8080"
+    assert buy(url, items, "cod", SAMPLE_BUYER, store.http(), skip_sold_out=True) == 42
+    assert store.cart == {16: 1}
+
+
+def test_leaves_without_buying_when_all_is_sold_out():
+    store = FakeStore()
+    url, items = "http://localhost:8080", {"SPK-1": 6}
+    assert buy(url, items, "cod", SAMPLE_BUYER, store.http(), skip_sold_out=True) is None
+    assert not store.checkout
+
+
+def test_the_last_one_was_sold_while_paying():
+    """Estaba en el carrito, y otro lo pagó antes."""
+    store = FakeStore()
+    store.gone = True
+    url, items = "http://localhost:8080", {"SPK-1": 1}
+    assert buy(url, items, "cod", SAMPLE_BUYER, store.http(), skip_sold_out=True) is None
+    with pytest.raises(Refused, match="out of stock"):
+        buy(url, items, "cod", SAMPLE_BUYER, store.http())
 
 
 def test_buying_something_the_shop_does_not_have():
