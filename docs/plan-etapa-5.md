@@ -147,6 +147,27 @@ borra; `at(recording, second) -> Board` y `waiting(recording) -> [segundo, cuán
 - [ ] PR en `shop-erp-sync` y, con el OK de Lucas, merge ahí y en el taller. Actualizar el hub de Lucas sin tocar sus
   pedidos, `PROGRESO.md` y `ROADMAP.md`.
 
+## Lo que se decidió al construirla
+Lo que el plan no decía, o decía distinto:
+- El hub también toma del aviso de la tienda el código del primer producto, solo para el dibujo: con Odoo apagado no lee
+  los pedidos, y la ficha que espera quedaba sin dibujo. Al leer el pedido se corrige.
+- Los avisos y las frases van en `hub/screen.py`, aparte del cuaderno, que no sabe de idiomas.
+- El tablero suma cuándo se anotó cada pedido, su estado, cuántas veces falló y si se puede probar de nuevo, para que la
+  página no copie reglas del hub.
+- Un pedido que falla y espera su próxima prueba es un aviso del hub, así también lo dice la terminal.
+- En el depósito se dibujan los últimos 20 y el resto se cuenta. En el medio, hasta 40.
+- Dice "no anda" y no "apagado": el hub sabe que no contesta, no por qué.
+- Los mails llevan el link a la página en vez del comando de la terminal.
+- Una compra nueva sale siempre desde la tienda, aunque ya haya llegado: el hub tarda menos que la página en preguntar.
+- Si lo último que se supo tiene más de 10 segundos, alcanza una pregunta sin respuesta para decir que el hub no contesta.
+- Los tests de la página dibujan sin navegador, para no sumar dependencias. Los clics, el foco y el teclado se probaron en
+  uno de verdad.
+- La grabación guarda solo lo que la página dibuja, y el corte cuenta desde que el hub lo nota.
+- En pantallas angostas la línea de tiempo queda pegada abajo.
+
+Lo que quedó como está: la fecha al pie de la demo es la de UTC, y dos partes de la página pueden no coincidir hasta la
+pregunta siguiente, dos segundos después.
+
 ## Lo que Lucas va a ver al final
 1. `http://127.0.0.1:8090` con su tienda de verdad: compra algo y ve la ficha pasar al depósito en segundos.
 2. La demo del corte en su compu, con la línea de tiempo, en castellano y en inglés.
