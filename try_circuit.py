@@ -539,7 +539,11 @@ def the_page(c: Circuit) -> None:
     board = c.settled({order.id: "loaded"}, "llegó", 30)
     [row] = [row for row in board["orders"] if row["order"] == order.id]
     expect(row["item"] == "SLP-205", f"dice que se compró {row['item']}")
-    expect(row["noted"], "no dice cuándo")
+    # Si el repaso la encontró primero, la hora aparece recién con el aviso, que llega después.
+    c.until(
+        lambda board: any(row["noted"] for row in board["orders"] if row["order"] == order.id),
+        "dice cuándo se compró",
+    )
 
 
 @part

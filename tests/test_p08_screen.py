@@ -88,6 +88,14 @@ def test_the_board_says_when_it_was_written_down(read, notebook, clock):
     assert noted == {42: first, 43: None}
 
 
+def test_a_notice_that_loses_to_the_sweep_still_counts(notebook, clock):
+    """En una compu lenta el repaso encuentra la compra antes de que llegue el aviso."""
+    notebook.ask([42], "sweep")
+    clock.forward(5)
+    notebook.notice(42, "order.created")
+    assert notebook.board()["orders"][0]["noted"] == clock()
+
+
 def test_the_board_brings_sixty(read, notebook):
     for order_id in range(1, 71):
         work(notebook, order_id, LOADED)
