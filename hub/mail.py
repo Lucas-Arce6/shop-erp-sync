@@ -34,10 +34,10 @@ def mailbox(host: str, port: int, sender: str, to: str) -> Send:
     return send
 
 
-def envelope(key: str, kind: str, facts: dict, zone: str) -> EmailMessage:
+def envelope(key: str, kind: str, facts: dict, config: Config) -> EmailMessage:
     """El mail armado. El número sale de la clave: si se manda otra vez, es el mismo."""
     message = EmailMessage()
-    message["Subject"], body = letter(kind, facts, zone)
+    message["Subject"], body = letter(kind, facts, config.zone, config.lang, config.page)
     message["Date"] = localtime()
     message["Message-ID"] = f"<{hashlib.sha256(key.encode()).hexdigest()[:32]}@hub>"
     message.set_content(body)
@@ -69,7 +69,7 @@ class Mailer:
 
     def _deliver(self, mail: Mail) -> None:
         try:
-            self._send(envelope(mail.key, mail.kind, mail.facts, self.config.zone))
+            self._send(envelope(mail.key, mail.kind, mail.facts, self.config))
         except Exception as error:  # noqa: BLE001 (sea lo que sea, se prueba más tarde)
             log.warning("no salió el mail %s: %s: %.200s", mail.key, type(error).__name__, error)
             self.notebook.mail_failed(mail.id, WAITS[min(mail.tries, len(WAITS) - 1)])

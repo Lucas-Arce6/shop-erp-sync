@@ -1,107 +1,34 @@
-"""Las frases para una persona. Los motivos viajan como un código con sus datos, y la frase se arma acá."""
+"""Las frases para una persona. Los motivos viajan como un código con sus datos, y la frase se arma acá,
+en el idioma que se pida: `words_es.py` o `words_en.py`."""
 
 from datetime import date, datetime
+from types import ModuleType
 from typing import Any
 from zoneinfo import ZoneInfo
 
-NAMES = {
-    "shop": "La tienda",
-    "warehouse": "El depósito",
-    # Lo que hace el hub cada tanto.
-    "sweep": "El repaso de la tienda",
-    "mirror": "La comparación del stock",
-    "check": "El control de la noche",
-}
-LOOK_FIRST = (
-    " Antes de cargarlo a mano, buscá en el depósito la referencia WEB- con su número:"
-    " puede haber quedado por la mitad."
-)
-SENTENCES = {  # siguen a "El pedido 42 ..."
-    # Lo que no se puede cargar.
-    "not_simple": "tiene algo que no se pasa solo: {odd}.",
-    "no_email": "no trae el mail del cliente.",
-    "no_address": "no trae la calle o la ciudad de entrega.",
-    "unknown_code": "trae códigos que el depósito no conoce: {codes}.",
-    "repeated_code": "trae códigos que en el depósito están en más de un producto: {codes}.",
-    "two_customers": "es de {email}, y en el depósito hay más de un cliente con ese mail: {customers}.",
-    "total_differs": (
-        "suma {shop} en la tienda y {warehouse} en el depósito."
-        " Quedó cargado como {order}, sin confirmar."
-    ),
-    "unknown_status": "está en un estado que no conozco: {status}.",
-    "changed_before_confirming": (
-        "quedó en el depósito como {order}, sin confirmar, y ahora en la tienda es distinto: {changed}."
-    ),
-    "refused": (
-        "no se pudo pasar, y con los mismos datos no va a andar: {system} dijo que no ({message})."
-        + LOOK_FIRST
-    ),
-    "gave_up": "no se pudo pasar en un día de intentos. La última falla: {error}." + LOOK_FIRST,
-    # Lo que ya estaba cargado.
-    "short_of_stock": "está cargado como {order}, pero no alcanza el stock de {codes} para despacharlo.",
-    "shipped_short": (
-        "salió incompleto del depósito: de {order} no se mandó todo, y lo que falta ({codes}) se dio de"
-        " baja. En la tienda sigue sin completar."
-    ),
-    "delivery_cancelled": (
-        "está cargado como {order}, y en el depósito cancelaron su despacho: así no va a salir nunca."
-    ),
-    "repeated": (
-        "está cargado a mano en el depósito, con su misma referencia: {orders}. No cargué ni cambié nada."
-    ),
-    "changed_after_loading": (
-        "ya estaba cargado como {order}, y ahora en la tienda es distinto: {changed}. No toqué nada."
-    ),
-    "cancelled_in_warehouse": "ya estaba cargado como {order}, y en el depósito lo cancelaron.",
-    "unpaid_after_loading": (
-        "ya estaba cargado como {order}, y ahora en la tienda está sin pagar («{status}»)."
-        " No toqué nada."
-    ),
-    "refunded": "se devolvió en la tienda, y en el depósito sigue cargado como {order}.",
-    "gone_from_shop": "ya no está en la tienda, y en el depósito sigue cargado como {order}.",
-    "already_shipped": "se canceló en la tienda, pero algo de {order} ya salió del depósito.",
-    # Lo que ya había resuelto una persona.
-    "changed_after_closing": "lo resolvió una persona, y después cambió en la tienda. No toqué nada.",
-}
-PRODUCT_SENTENCES = {  # siguen a "El producto SPK-001 ..."
-    "missing_in_warehouse": "está en la tienda, y el depósito no lo conoce.",
-    "missing_in_shop": "está en el depósito, y en la tienda no.",
-    "repeated_code": (
-        "tiene el código repetido en {where}, y no sé cuál es cuál."
-        " No le toco el stock ni el precio."
-    ),
-    "no_price": "no tiene precio en el depósito. En la tienda queda el que tenía.",
-    "shop_said_no": "cambió en el depósito, y la tienda no aceptó el cambio ({message}).",
-}
-DETAILS = {
-    "coupon": "un cupón",
-    "refund": "una devolución",
-    "fee": "un cargo extra",
-    "no_code": "un producto sin código",
-    "uneven_price": "un renglón que no se puede dividir en un precio por unidad",
-    "currency": "otra moneda",
-    # Lo que puede haber cambiado.
-    "address": "la dirección de entrega",
-    "lines": "los productos, las cantidades o los precios",
-    # Quién dijo que no.
-    "shop": "la tienda",
-    "warehouse": "el depósito",
-}
+from hub import words_en, words_es
+
+LANGUAGES: dict[str, ModuleType] = {"es": words_es, "en": words_en}
 
 
-def tell(reason: str, facts: dict) -> str:
+def tell(reason: str, facts: dict, lang: str = "es") -> str:
     """El motivo, en criollo."""
-    return fill(SENTENCES[reason], facts)
+    book = LANGUAGES[lang]
+    return fill(book.SENTENCES[reason], facts, book)
 
 
-def tell_product(code: str, reason: str, facts: dict) -> str:
+def tell_product(code: str, reason: str, facts: dict, lang: str = "es") -> str:
     """Lo mismo, con el motivo de un producto."""
-    return f"El producto {code} {fill(PRODUCT_SENTENCES[reason], facts)}"
+    book = LANGUAGES[lang]
+    sentence = fill(book.PRODUCT_SENTENCES[reason], facts, book)
+    return book.PRODUCT.format(product=code, sentence=sentence)
 
 
-def fill(sentence: str, facts: dict) -> str:
+def fill(sentence: str, facts: dict, book: ModuleType) -> str:
     words = {
-        name: ", ".join(DETAILS.get(word, word) for word in ([fact] if type(fact) is str else fact))
+        name: ", ".join(
+            book.DETAILS.get(word, word) for word in ([fact] if type(fact) is str else fact)
+        )
         for name, fact in plain(facts).items()
     }
     return sentence.format(**words)
@@ -117,203 +44,153 @@ def plain(fact: Any) -> Any:
     return [plain(value) for value in fact] if isinstance(fact, list | tuple) else fact
 
 
+def many(how_many: int, thing: str, lang: str = "es") -> str:
+    """ "1 pedido", "2 pedidos". `thing` es "order" o "product"."""
+    one, more = LANGUAGES[lang].THINGS[thing]
+    return f"{how_many} {one if how_many == 1 else more}"
+
+
+def how_long(seconds: float, lang: str = "es") -> str:
+    """Un rato, en una sola unidad: "40 s", "3 min", "2 h" o "4 días"."""
+    units = LANGUAGES[lang].UNITS
+    for size, unit in ((86400, "days"), (3600, "hours"), (60, "minutes")):
+        if seconds >= 1.5 * size:
+            return f"{int(seconds / size)} {units[unit]}"
+    return f"{int(seconds)} {units['seconds']}"
+
+
 # --- El historial y los estados ---------------------------------------------------------------
 
-STATES = {
-    "new": "todavía no se cargó",
-    "waiting_payment": "espera que se pague",
-    "loaded": "está en el depósito",
-    "shipped": "ya salió del depósito",
-    "cancelled": "está cancelado en el depósito",
-    "nothing": "no está pagado: no hay nada que cargar",
-    "by_hand": "lo resolvió una persona",
-}
-EVENTS = {
-    "solved": "ya no hace falta que lo mire nadie.",
-    "closed": "lo cerró una persona: {note}",
-    "again": "una persona pidió mirarlo de nuevo.",
-    "needs_person": "lo tiene que mirar una persona: {sentence}",
-    "failed": "falló ({error}). Se prueba de nuevo en {wait}.",
-    "product_solved": "{product}: ya no hace falta que lo mire nadie.",
-    "product_closed": "{product}: lo cerró una persona: {note}",
-    "product_needs_person": "{sentence}",
-    "new_stock": "{product}: en la tienda había {before} y ahora hay {after}.",
-    "new_price": "{product}: en la tienda valía {before} y ahora vale {after}.",
-    "offer_removed": "{product}: le saqué la oferta que tenía en la tienda. Vale {after}.",
-    "system_down": "{name} no anda ({detail}). Los pedidos {orders}.",
-    "system_up": "{name} volvió, después de {wait}.",
-    "found_by_sweep": "El repaso encontró {orders} sin aviso.",
-    "notices_turned_on": "La tienda había apagado sus avisos ({topics}). Los prendí.",
-}
 
-
-def how_long(seconds: float) -> str:
-    """Un rato, en una sola unidad: "40 s", "3 min", "2 h" o "4 días"."""
-    for size, unit in ((86400, "días"), (3600, "h"), (60, "min")):
-        if seconds >= 1.5 * size:
-            return f"{int(seconds / size)} {unit}"
-    return f"{int(seconds)} s"
-
-
-def state(name: str, sale: str | None = None) -> str:
+def state(name: str, sale: str | None = None, lang: str = "es") -> str:
     """En qué está un pedido, con su nombre en Odoo si ya lo tiene."""
-    return f"{STATES[name]} ({sale})" if sale else STATES[name]
+    said = LANGUAGES[lang].STATES[name]
+    return f"{said} ({sale})" if sale else said
 
 
-def tell_event(what: str, facts: dict) -> str:
+def tell_event(what: str, facts: dict, lang: str = "es") -> str:
     """Un renglón del historial. Si es un estado, es que el pedido pasó a él."""
-    if what in STATES:
-        return state(what, facts.get("sale")) + "."
+    book = LANGUAGES[lang]
+    if what in book.STATES:
+        return state(what, facts.get("sale"), lang) + "."
     words = plain(facts)
     if what == "needs_person":
-        return EVENTS[what].format(sentence=tell(words.pop("reason"), words))
+        return book.EVENTS[what].format(sentence=tell(words.pop("reason"), words, lang))
     if what == "product_needs_person":
         code, reason = words.pop("product"), words.pop("reason")
-        return EVENTS[what].format(sentence=tell_product(code, reason, words))
-    if words.get("before") == "":  # la tienda no lo contaba, o no le habían puesto precio
-        words["before"] = "nada"
+        return book.EVENTS[what].format(sentence=tell_product(code, reason, words, lang))
+    if words.get("before") == "":
+        return book.FIRST[what].format(**words)
     if "system" in facts:
-        words["name"] = NAMES[facts["system"]]
-        words["orders"] = "siguen pasando" if facts["system"] in MEANWHILE else "esperan"
+        words["name"] = book.NAMES[facts["system"]]
+        go_on = facts["system"] in book.MEANWHILE
+        words["orders"] = book.ORDERS_MEANWHILE["go_on" if go_on else "wait"]
     for name in ("seconds", "again_in"):
         if name in facts:
-            words["wait"] = how_long(facts[name])
+            words["wait"] = how_long(facts[name], lang)
+    if what == "found_by_sweep":
+        words["orders"] = many(facts["orders"], "order", lang)
     if "topics" in facts:
         words["topics"] = ", ".join(facts["topics"])
-    return EVENTS[what].format(**words)
+    return book.EVENTS[what].format(**words)
+
+
+# --- El tablero -------------------------------------------------------------------------------
+
+
+def tell_alert(what: str, facts: dict, lang: str = "es") -> str:
+    """Algo que no anda, y desde cuándo."""
+    book, words = LANGUAGES[lang], plain(facts)
+    if "system" in facts:
+        words["name"] = book.NAMES[facts["system"]]
+    if "seconds" in facts:
+        words["ago"] = how_long(facts["seconds"], lang)
+    if "orders" in facts:
+        words["orders"] = many(facts["orders"], "order", lang)
+    return book.ALERTS[what].format(**words)
+
+
+def tell_compared(check: dict, lang: str = "es") -> str:
+    """Lo que hizo el último control."""
+    said = LANGUAGES[lang].COMPARED
+    text = said["both"].format(
+        orders=many(check["orders"], "order", lang),
+        products=many(check["products"], "product", lang),
+    )
+    if check["again"]:
+        text += said["again"].format(orders=many(check["again"], "order", lang))
+    if check["fixed"]:
+        text += said["fixed"].format(products=many(check["fixed"], "product", lang))
+    return f"{text}."
 
 
 # --- Los mails --------------------------------------------------------------------------------
 
-LETTERS = {  # el asunto y el texto
-    "system_down": (
-        "{name} no anda",
-        """{name} no anda desde el {since} ({detail}).
 
-{meanwhile}{advice}""",
-    ),
-    "system_up": (
-        "{name} volvió",
-        "{name} volvió, después de {wait}. {line}",
-    ),
-    "cases": (
-        "{how_many} para mirar",
-        """{cases}
-
-{board}""",
-    ),
-    "key": (
-        "La clave de Odoo dura hasta el {expires}",
-        """La clave con la que el hub entra al depósito dura hasta el {expires}.
-
-Para sacar otra, corré python start.py. No hay que tocar nada más.""",
-    ),
-    "check": (
-        "Control de la noche: {result}",
-        "Comparé {orders} y {products} de los dos lados.{found}",
-    ),
-    "no_notebook": (
-        "El hub no puede trabajar",
-        """El hub no puede trabajar desde el {since} ({detail}). Lo más probable es que no ande su base.
-
-No se pierde ningún pedido: cuando vuelva, repasa la tienda y encuentra los que faltan.
-
-Para ver qué pasa, corré docker compose ps.""",
-    ),
-}
-BOARD = (
-    "Para ver todo, corré python board.py. Si algo ya lo resolviste a mano,"
-    ' python board.py close NÚMERO "qué hiciste".'
-)
-ORDERS_WAIT = "Los pedidos no se pierden: quedan anotados y pasan solos cuando vuelva."
-MEANWHILE = {  # la tienda y el depósito andan: qué se deja de hacer en cada caso
-    "sweep": (
-        "Los pedidos siguen pasando. Pero si se pierde un aviso de la tienda, ese pedido no se va a"
-        " encontrar hasta que esto vuelva."
-    ),
-    "mirror": (
-        "Los pedidos siguen pasando. Pero el stock y los precios de la tienda quedaron como estaban:"
-        " puede vender algo que ya no hay."
-    ),
-    "check": (
-        "Los pedidos, el stock y los precios siguen al día. Lo que falta es comparar todo, por si algo"
-        " se escapó."
-    ),
-}
-SEE_WHY = """
-
-Para ver qué pasa, corré docker compose logs worker."""
-NEW_KEY = """
-
-No acepta la clave del hub. Para sacar otra, corré python start.py."""
-
-
-def letter(kind: str, facts: dict, zone: str) -> tuple[str, str]:
-    """El asunto y el texto de un mail."""
-    words = plain(facts)
+def letter(kind: str, facts: dict, zone: str, lang: str = "es", page: str = "") -> tuple[str, str]:
+    """El asunto y el texto de un mail. `page` es la dirección del tablero."""
+    book, words = LANGUAGES[lang], plain(facts)
     if "system" in words:
-        words["name"] = NAMES[words["system"]]
+        words["name"] = book.NAMES[words["system"]]
     if "since" in words:
         since = datetime.fromisoformat(words["since"]).astimezone(ZoneInfo(zone))
-        words["since"] = f"{since:%d/%m a las %H:%M}"
+        words["since"] = since.strftime(book.SINCE)
     if kind == "system_down":
         no_key = words["system"] == "warehouse" and "HTTP 401" in words["detail"]
-        words["meanwhile"] = MEANWHILE.get(words["system"], ORDERS_WAIT)
-        words["advice"] = SEE_WHY if words["system"] in MEANWHILE else NEW_KEY if no_key else ""
+        chore = words["system"] in book.MEANWHILE
+        words["meanwhile"] = book.MEANWHILE.get(words["system"], book.ORDERS_WAIT)
+        words["advice"] = book.SEE_WHY if chore else book.NEW_KEY if no_key else ""
     elif kind == "system_up":
-        words["wait"] = how_long(words["seconds"])
-        waiting = many(words["waiting"], "pedido")
-        words["line"] = f"En la fila hay {waiting}." if words["waiting"] else "No esperaba nadie."
-        if words["system"] in MEANWHILE:
-            words["line"] = "Ya está al día."
+        words["wait"] = how_long(words["seconds"], lang)
+        chore = words["system"] in book.MEANWHILE
+        line = book.IN_LINE["chore" if chore else "some" if words["waiting"] else "none"]
+        words["line"] = line.format(orders=many(words["waiting"], "order", lang))
     elif kind == "key":
-        words["expires"] = f"{date.fromisoformat(words['expires']):%d/%m/%Y}"
+        words["expires"] = date.fromisoformat(words["expires"]).strftime(book.EXPIRES)
     elif kind == "cases":
-        how_many = len(words["cases"])
-        words["how_many"] = "Hay algo" if how_many == 1 else f"Hay {how_many} cosas"
-        words |= {"cases": tell_cases(words["cases"]), "board": BOARD}
+        count = len(words["cases"])
+        words["how_many"] = book.HOW_MANY["one" if count == 1 else "more"].format(count=count)
+        words |= {"cases": tell_cases(words["cases"], lang), "board": book.BOARD.format(page=page)}
     elif kind == "check":
-        words |= tell_check(words)
-    subject, body = LETTERS[kind]
+        words |= tell_check(words, lang, page)
+    subject, body = book.LETTERS[kind]
     return subject.format(**words), body.format(**words)
 
 
-def tell_check(found: dict) -> dict:
+def tell_check(found: dict, lang: str, page: str) -> dict:
     """Qué dejó el control de la noche."""
-    cases, parts = found["cases"], []
+    book, cases, parts = LANGUAGES[lang], found["cases"], []
     if found["again"]:
-        parts.append(f"Volví a mirar {many(found['again'], 'pedido')}, porque no coincidía todo.")
+        parts.append(book.CHECKED["again"].format(orders=many(found["again"], "order", lang)))
     if found["fixed"]:
-        parts.append(f"Corregí en la tienda {many(found['fixed'], 'producto')}.")
+        parts.append(book.CHECKED["fixed"].format(products=many(found["fixed"], "product", lang)))
     if cases:
-        parts.append(f"Esto espera a una persona:\n\n{tell_cases(cases)}\n\n{BOARD}")
-        result = f"{len(cases)} para mirar"
+        told = tell_cases(cases, lang)
+        result = book.RESULTS["cases"].format(count=len(cases))
+        board = book.BOARD.format(page=page)
+        parts.append(book.CHECKED["cases"].format(cases=told, board=board))
     else:
-        result = "había diferencias" if parts else "todo igual"
-        parts.append("No hay nada para mirar.")
+        result = book.RESULTS["differences" if parts else "same"]
+        parts.append(book.CHECKED["nothing"])
     return {
         "result": result,
-        "orders": many(found["orders"], "pedido"),
-        "products": many(found["products"], "producto"),
+        "orders": many(found["orders"], "order", lang),
+        "products": many(found["products"], "product", lang),
         "found": "".join(f"\n\n{part}" for part in parts),
     }
 
 
-def tell_cases(cases: list[dict]) -> str:
+def tell_cases(cases: list[dict], lang: str = "es") -> str:
     """Un renglón por problema: si a varios pedidos les pasa lo mismo, van juntos."""
+    book = LANGUAGES[lang]
     same: dict[str, list[int]] = {}
     lines = []
     for case in cases:
         if case["product"]:
-            lines.append(tell_product(case["product"], case["reason"], case["facts"]))
+            lines.append(tell_product(case["product"], case["reason"], case["facts"], lang))
         else:
-            same.setdefault(tell(case["reason"], case["facts"]), []).append(case["order"])
-    for sentence, (first, *others) in same.items():
-        rest = f" Les pasa lo mismo a estos: {', '.join(map(str, others))}." if others else ""
-        lines.append(f"El pedido {first} {sentence}{rest}")
+            same.setdefault(tell(case["reason"], case["facts"], lang), []).append(case["order"])
+    for sentence, (first, *rest) in same.items():
+        others = book.OTHERS.format(orders=", ".join(map(str, rest))) if rest else ""
+        lines.append(book.ORDER.format(order=first, sentence=sentence, others=others))
     return "\n".join(f"- {line}" for line in lines)
-
-
-def many(how_many: int, thing: str) -> str:
-    """ "1 pedido", "2 pedidos"."""
-    return f"{how_many} {thing}{'' if how_many == 1 else 's'}"

@@ -140,6 +140,8 @@ services:
       SHOP_PUBLIC_URL: http://localhost:${SHOP_PORT:-8080}
       SWEEP_SECONDS: ${SWEEP_SECONDS:-300}
       TELL_AFTER_SECONDS: ${TELL_AFTER_SECONDS:-300}
+      HUB_LANG: ${HUB_LANG:-es}  # el idioma de los mails: es o en
+      HUB_PUBLIC_URL: http://localhost:${HUB_PORT:-8090}  # el link que llevan
     volumes:  # solo la clave de su circuito. Va la carpeta y no el archivo, porque start.py lo reemplaza
       - ./keys/${COMPOSE_PROJECT_NAME}:/keys:ro
     read_only: true

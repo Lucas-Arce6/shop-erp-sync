@@ -380,7 +380,7 @@ def test_circuit_listens_only_on_this_computer_with_fixed_versions():
     images = [image for image in images if not image.startswith("shop-erp-sync-")]  # las de acá
     for dockerfile in (HERE / "circuit" / "shop" / "Dockerfile", HERE / "Dockerfile"):
         images += re.findall(r"^FROM (\S+)", dockerfile.read_text("utf-8"), re.MULTILINE)
-    assert len(images) == 7
+    assert len(images) == 8
     assert all(re.search(r":\D*\d+\.\d+", image) for image in images), images
 
 
@@ -448,3 +448,28 @@ def test_keys_are_random_all_different_and_fit(tmp_path, make_keys, capsys):
     assert (tmp_path / "keys.env").read_text("utf-8") == made
     shown = capsys.readouterr().out
     assert shown and not any(value in shown for value in values)
+
+
+@pytest.mark.parametrize("where", ["file", "environment"])
+def test_an_unknown_language_is_told_before_starting(monkeypatch, tmp_path, where):
+    """Si no, los mails dejarían de salir y nadie sabría por qué."""
+    chosen = "HUB_LANG=fr\n"
+    (tmp_path / ".env.example").write_text("A=\n", "utf-8")
+    (tmp_path / ".env").write_text("A=1\n" + (chosen if where == "file" else ""), "utf-8")
+    if where == "environment":
+        monkeypatch.setenv("HUB_LANG", "fr")
+    monkeypatch.setattr(start, "HERE", tmp_path)
+    with pytest.raises(SystemExit, match="HUB_LANG tiene que ser es o en"):
+        start.check_keys()
+    (tmp_path / ".env").write_text("A=1\nHUB_LANG=en\n", "utf-8")
+    monkeypatch.delenv("HUB_LANG", raising=False)
+    start.check_keys()
+
+
+def test_it_ends_with_the_link_to_the_page(monkeypatch, capsys):
+    monkeypatch.setattr(start, "check_keys", lambda: None)
+    monkeypatch.setattr(start, "docker_compose", lambda *args: "")
+    monkeypatch.setattr(start, "build", lambda run: None)
+    monkeypatch.setenv("HUB_PORT", "18090")
+    start.main()
+    assert "http://localhost:18090" in capsys.readouterr().out.splitlines()[-1]

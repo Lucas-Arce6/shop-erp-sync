@@ -14,7 +14,8 @@ import start
 from hub.errors import Failed
 from hub.mail import KEY_DAYS, Mailer
 from hub.notebook import Notebook, Visit
-from hub.words import LETTERS, letter
+from hub.words import LANGUAGES, letter
+from hub.words_es import LETTERS
 from hub.worker import Config, Worker
 from run_hub import Alarm
 
@@ -382,9 +383,10 @@ def test_every_mail_has_a_sentence():
     assert used == set(LETTERS) == set(FACTS)
 
 
+@pytest.mark.parametrize("lang", LANGUAGES)
 @pytest.mark.parametrize("kind", FACTS)
-def test_a_letter_is_complete(kind):
-    subject, body = letter(kind, FACTS[kind], CONFIG.zone)
+def test_a_letter_is_complete(kind, lang):
+    subject, body = letter(kind, FACTS[kind], CONFIG.zone, lang)
     assert subject and "\n" not in subject and len(subject) < 90
     assert not re.search(r"[{}\[\]]|None", subject + body)
 
@@ -400,3 +402,37 @@ def test_dates_are_from_here():
     _, body = letter("system_down", FACTS["system_down"] | {"since": moment}, CONFIG.zone)
     assert "23:30" in body
     assert date(2027, 3, 28).strftime("%d/%m") in letter("key", FACTS["key"], CONFIG.zone)[1]
+
+
+def test_the_mail_goes_in_the_chosen_language(notebook, box):
+    mailer = Mailer(notebook, box, Config(lang="en"))
+    notebook.down("warehouse", "ConnectError")
+    stuck(notebook, 42, "unknown_code", codes=["LAMP-X"])
+    wait(mailer, 3600)
+    assert box.subjects() == ["Something to look at", "The warehouse is not working"]
+    told, down = (mail.get_content() for mail in box.mails)
+    assert "Order 42 " in told and "LAMP-X" in told
+    assert "28 December at 12:00" in down and "Orders are not lost" in down
+
+
+def test_without_the_notebook_the_mail_goes_in_that_language_too(box, clock):
+    alarm = Alarm(box, Config(lang="en", tell_after=0), clock)
+    alarm.failed(ConnectionError("sin base"))
+    assert box.subjects() == ["The hub cannot work"]
+
+
+def test_an_unknown_language_stops_at_the_start():
+    with pytest.raises(ValueError, match="es o en"):
+        Config(lang="fr")
+
+
+@pytest.mark.parametrize("lang", ["es", "en"])
+def test_what_needs_a_person_comes_with_the_link(notebook, box, lang):
+    """Del mail a la página, donde se resuelve, sin buscar nada."""
+    page = "http://localhost:18090"
+    stuck(notebook, 42, "unknown_code", codes=["LAMP-X"])
+    wait(Mailer(notebook, box, Config(lang=lang, page=page)), 3600)
+    assert box.last().rstrip().endswith(page)
+    found = FACTS["check"] | {"cases": FACTS["cases"]["cases"]}
+    _, body = letter("check", found, CONFIG.zone, lang, page)
+    assert body.rstrip().endswith(page)

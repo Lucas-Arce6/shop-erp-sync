@@ -17,6 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
+from hub.words import LANGUAGES
+
 HERE = Path(__file__).parent
 PROJECT = "shop-erp-sync"
 PORTS = {
@@ -222,6 +224,9 @@ def check_keys() -> None:
     if missing := [name for name in names if name not in keys]:
         what = f"Faltan claves ({', '.join(missing)})" if keys else "Faltan las claves"
         raise SystemExit(f"{what}: corré antes make_keys.py, que está al lado de este.")
+    lang = os.environ.get("HUB_LANG") or keys.get("HUB_LANG", "es")
+    if lang not in LANGUAGES:
+        raise SystemExit(f"HUB_LANG tiene que ser {' o '.join(LANGUAGES)}, y dice {lang}.")
 
 
 def build(run: Run) -> None:
@@ -257,7 +262,7 @@ def main() -> None:
         "Para administrarlos, el usuario es admin y las claves están en .env: SHOP_ADMIN_PASSWORD\n"
         "(en /wp-admin) y WAREHOUSE_ADMIN_PASSWORD.\n"
         "Lo que compres llega solo al depósito, y lo que despaches se completa solo en la tienda.\n"
-        "Para verlo: board.py --watch"
+        f"Para verlo pasar: http://localhost:{port_of('HUB_PORT')}"
     )
 
 

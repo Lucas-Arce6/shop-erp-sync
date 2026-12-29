@@ -49,7 +49,7 @@ LET_GO = {  # al cerrar uno de estos, una persona decidió que ese pedido ya no 
     "changed_after_closing",
 }
 SYSTEMS = ("shop", "warehouse")  # sin uno de estos no se puede trabajar
-RECENT = 12  # cuántos renglones del historial muestra el tablero
+RECENT = 60  # cuántos pedidos, y cuántos renglones del historial, muestra el tablero
 
 
 class Moment(TypeDecorator):
@@ -93,6 +93,7 @@ class OrderRow(Base):
     sale_id: Mapped[int | None]
     sale_name: Mapped[str | None]
     there: Mapped[str | None]  # la última novedad que se vio en Odoo (ver `orders.news`)
+    item: Mapped[str | None]  # el código de su primer producto, para reconocerlo en el tablero
 
 
 class PendingRow(Base):
@@ -214,26 +215,35 @@ for guard in (
 
 
 def bring_up_to_date(connection: Connection) -> None:
-    """Un cuaderno de la etapa 2 no tenía productos: se le suma lo que falta, sin tocar lo que hay.
+    """A un cuaderno de una etapa anterior se le suma lo que falta, sin tocar lo que hay. El de la 2 no
+    tenía los casos de los productos, y el de la 4 no decía qué se compró.
 
     Los pedidos van primero, en el mismo orden en que los toma el que trabaja: si hay uno a medio hacer,
     se lo espera, y no se traban entre los dos.
     """
     tables = inspect(connection)
-    if not tables.has_table("cases") or "product" in {
-        column["name"] for column in tables.get_columns("cases")
-    }:
+    if not tables.has_table("cases"):
         return
-    for change in (
-        "ALTER TABLE orders ADD COLUMN there VARCHAR",
-        """ALTER TABLE cases
-            ADD COLUMN product VARCHAR,
-            ADD COLUMN told TIMESTAMP WITH TIME ZONE,
-            ALTER COLUMN order_id DROP NOT NULL,
-            ADD CONSTRAINT an_order_or_a_product CHECK ((order_id IS NULL) <> (product IS NULL))""",
-        "CREATE UNIQUE INDEX one_open_case_per_product ON cases (product) WHERE closed IS NULL",
-    ):
+
+    def lacks(table: str, column: str) -> bool:
+        return column not in {found["name"] for found in tables.get_columns(table)}
+
+    changes = ["ALTER TABLE orders ADD COLUMN item VARCHAR"] if lacks("orders", "item") else []
+    if lacks("cases", "product"):
+        changes += STAGE_3
+    for change in changes:
         connection.execute(text(change))
+
+
+STAGE_3 = (
+    "ALTER TABLE orders ADD COLUMN there VARCHAR",
+    """ALTER TABLE cases
+        ADD COLUMN product VARCHAR,
+        ADD COLUMN told TIMESTAMP WITH TIME ZONE,
+        ALTER COLUMN order_id DROP NOT NULL,
+        ADD CONSTRAINT an_order_or_a_product CHECK ((order_id IS NULL) <> (product IS NULL))""",
+    "CREATE UNIQUE INDEX one_open_case_per_product ON cases (product) WHERE closed IS NULL",
+)
 
 
 # --- Cómo termina un pedido -------------------------------------------------------------------
@@ -302,10 +312,13 @@ class Job:
         self.closed_reason = self._closed.reason if self._closed else None
         self.closed_mark = self._closed.mark if self._closed else None
 
-    def saw(self, status: str, modified: datetime | None, mark: str) -> None:
+    def saw(
+        self, status: str, modified: datetime | None, mark: str, item: str | None = None
+    ) -> None:
         """Lo que dijo la tienda. Vale aunque después falle Odoo: el repaso no lo trae de nuevo."""
         row = self._row
         row.shop_status, row.shop_modified, row.read, row.mark = status, modified, self._now, mark
+        row.item = item or row.item
 
     def done(self, visit: Visit) -> None:
         self._forget_seen()
@@ -403,11 +416,12 @@ class Notebook:
 
     # --- Lo que hay que hacer
 
-    def notice(self, order_id: int, topic: str) -> None:
-        """La tienda avisó algo de este pedido."""
+    def notice(self, order_id: int, topic: str, item: str | None = None) -> None:
+        """La tienda avisó algo de este pedido. `item` es lo que se compró, según el aviso: alcanza para
+        mostrarlo mientras espera, y lo que vale se le pregunta a la tienda al tomarlo."""
         with self._open() as session:
             session.add(NoticeRow(order_id=order_id, topic=topic, received=self.now()))
-            self._ask_for(session, [order_id], "notice")
+            self._ask_for(session, [order_id], "notice", item)
 
     def ask(self, order_ids: Iterable[int], why: str) -> int:
         """Mirar estos pedidos apenas se pueda. Los que ya están esperando no se repiten: así, durante
@@ -420,11 +434,13 @@ class Notebook:
             self._ask_for(session, new, why)
             return len(new)
 
-    def _ask_for(self, session: Session, order_ids: Iterable[int], why: str) -> None:
+    def _ask_for(
+        self, session: Session, order_ids: Iterable[int], why: str, item: str | None = None
+    ) -> None:
         insert = {"postgresql": postgresql.insert, "sqlite": sqlite.insert}[self.engine.name]
         for order_id in order_ids:
             # Si ya está, no se lo toca: puede tenerlo tomado el que trabaja, y habría que esperarlo.
-            new = insert(OrderRow).values(id=order_id, state="new", tries=0)
+            new = insert(OrderRow).values(id=order_id, state="new", tries=0, item=item)
             session.execute(new.on_conflict_do_nothing())
             _ask(session, self.now(), order_id, why)
 
@@ -835,11 +851,25 @@ class Notebook:
         with self._open() as session:
             systems = {row.name: row for row in session.scalars(select(SystemRow))}
             waits = (
-                select(PendingRow.order_id, func.min(PendingRow.due), func.min(PendingRow.asked))
-                .group_by(PendingRow.order_id)
+                select(OrderRow, func.min(PendingRow.due), func.min(PendingRow.asked))
+                .join(PendingRow, PendingRow.order_id == OrderRow.id)
+                .group_by(OrderRow.id)
                 .order_by(func.min(PendingRow.id))
             )
-            orders = select(OrderRow).order_by(OrderRow.id.desc()).limit(RECENT)
+            newest = select(OrderRow).order_by(OrderRow.id.desc()).limit(RECENT)
+            orders = session.scalars(newest).all()
+            notices = (  # cuándo llegó el primer aviso de cada uno
+                select(NoticeRow.order_id, func.min(NoticeRow.received))
+                .where(NoticeRow.order_id.in_([row.id for row in orders]))
+                .group_by(NoticeRow.order_id)
+            )
+            noted = {order_id: moment for order_id, moment in session.execute(notices)}
+            to_look = (
+                select(OrderRow)
+                .join(CaseRow, CaseRow.order_id == OrderRow.id)
+                .where(CaseRow.closed.is_(None))
+            )
+            stuck = {row.id: row for row in session.scalars(to_look)}
             recent = select(HistoryRow).order_by(HistoryRow.id.desc()).limit(RECENT)
             counts = select(OrderRow.state, func.count()).group_by(OrderRow.state)
             sweep = session.scalars(select(SweepRow).order_by(SweepRow.id.desc()).limit(1)).first()
@@ -852,10 +882,25 @@ class Notebook:
                 "last_check": self.check_made(),
                 "counts": {state: how_many for state, how_many in session.execute(counts)},
                 "waiting": [
-                    {"order": order_id, "due": due, "since": asked}
-                    for order_id, due, asked in session.execute(waits)
+                    {
+                        "order": row.id,
+                        "state": row.state,
+                        "item": row.item,
+                        "due": due,
+                        "since": asked,
+                        "tries": row.tries,
+                    }
+                    for row, due, asked in session.execute(waits)
                 ],
-                "cases": [case.story() | {"opened": case.opened} for case in self.open_cases()],
+                "cases": [
+                    case.story()
+                    | {
+                        "opened": case.opened,
+                        "state": stuck[case.order].state if case.order in stuck else None,
+                        "item": stuck[case.order].item if case.order in stuck else None,
+                    }
+                    for case in self.open_cases()
+                ],
                 "orders": [
                     {
                         "order": row.id,
@@ -863,8 +908,10 @@ class Notebook:
                         "shop_status": row.shop_status,
                         "sale": row.sale_name,
                         "tries": row.tries,
+                        "item": row.item,
+                        "noted": noted.get(row.id),
                     }
-                    for row in session.scalars(orders)
+                    for row in orders
                 ],
                 "recent": [
                     {

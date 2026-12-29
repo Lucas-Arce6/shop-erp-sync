@@ -12,3 +12,8 @@ keys/
 
 # Las prácticas del examen de fallas, y lo que dijo cada conector
 exam/runs/
+
+# La página: lo que se instala y lo que se arma
+web/node_modules/
+web/dist/
+web/dist-demo/

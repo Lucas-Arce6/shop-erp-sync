@@ -105,6 +105,16 @@ def test_an_expired_key_says_how_to_get_another(hub, notebook, capsys):
     assert "clave" in shown and "start.py" in shown
 
 
+def test_the_terminal_still_shows_twelve(hub, notebook, capsys):
+    """El hub manda más, para la página. En la terminal taparían lo que importa."""
+    for order_id in range(101, 131):
+        work(notebook, order_id, LOADED)
+    shown = said(capsys)
+    orders, last = shown.split("Los últimos pedidos")[1].split("Lo último")
+    assert orders.count("#1") == last.count("#1") == 12
+    assert "#130" in orders and "#118" not in orders
+
+
 @pytest.mark.parametrize("answer", [None, 503])
 def test_board_without_the_hub_says_how_to_start_it(monkeypatch, answer):
     def handle(request: httpx.Request) -> httpx.Response:

@@ -1,6 +1,11 @@
-# A la caja del hub va solo su programa: ni las claves ni nada más de esta carpeta.
+# A la caja del hub van solo su programa y su página: ni las claves ni nada más de esta carpeta.
 *
 !hub
 !run_hub.py
 !requirements-docker.txt
+!web
+!circuit/shop/pictures
+web/node_modules
+web/dist
+web/dist-demo
 **/__pycache__

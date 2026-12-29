@@ -26,14 +26,11 @@ import httpx
 
 from buy import SAMPLE_BUYER, buy
 from hub.errors import Failed, NoAnswer, Refused, Trouble, ask
-from hub.words import NAMES, how_long, many, state, tell, tell_event, tell_product
+from hub.words import how_long, state
 from local import dispatch, hub_url, sell_at_the_counter, shop_url
 from start import StartProblem, docker_compose
 
-QUIET = 120  # segundos sin una señal del que trabaja, para decir que no hay nadie
-NO_SWEEP = 900  # lo mismo con el repaso, que va cada 5 minutos
-NO_LOOK = 120  # con el stock, que se mira cada 15 segundos
-NO_CHECK = 26 * 3600  # y con el control, que va una vez por noche
+LAST = 12  # cuántos pedidos y cuántos renglones del historial se muestran
 LINE = 8  # cuántos de los que esperan se nombran
 PURCHASES = 5  # las del corte
 PATIENCE = 120
@@ -68,36 +65,8 @@ def ago(board: dict, moment: str) -> float:
 
 
 def warnings(board: dict) -> list[str]:
-    """Lo que no anda. Un tablero que solo muestra lo último parecería que está todo bien."""
-    found = []
-    seen = board["worker_seen"]
-    if seen is None or ago(board, seen) > QUIET:
-        since = f" desde hace {how_long(ago(board, seen))}" if seen else ""
-        found.append(f"nadie está trabajando los pedidos{since}. Se prende con start.py.")
-    for name, system in board["down"].items():
-        found.append(
-            f"{NAMES[name]} no anda desde hace {how_long(ago(board, system['since']))}"
-            f" ({system['detail']}). Los pedidos esperan, y cuando vuelva entran solos."
-        )
-        if name == "warehouse" and "401" in system["detail"]:
-            found.append("la clave del hub en Odoo venció, dura 90 días: start.py saca otra.")
-    if board["last_sweep"] is None and seen:
-        found.append("todavía no se pudo repasar la tienda.")
-    elif seen and ago(board, board["last_sweep"]) > NO_SWEEP:
-        since = how_long(ago(board, board["last_sweep"]))
-        found.append(f"hace {since} que no se puede repasar la tienda.")
-    if not seen or board["down"]:  # ya se sabe por qué no se hacen
-        return found
-    looked, check = board["looked"], board["last_check"]
-    if looked is None or ago(board, looked) > NO_LOOK:
-        since = f"hace {how_long(ago(board, looked))} que no" if looked else "todavía no"
-        found.append(f"{since} se puede llevar el stock a la tienda: puede vender lo que no hay.")
-    if check is None:
-        found.append("todavía no se hizo el control de los dos lados.")
-    elif ago(board, check["made"]) > NO_CHECK:
-        since = how_long(ago(board, check["made"]))
-        found.append(f"hace {since} que no se hace el control de la noche.")
-    return found
+    """Lo que no anda, según el hub."""
+    return [alert["text"]["es"] for alert in board["alerts"]]
 
 
 def show(board: dict) -> str:
@@ -108,7 +77,7 @@ def show(board: dict) -> str:
         )
     if check := board["last_check"]:
         lines.append(
-            f"Último control: hace {how_long(ago(board, check['made']))}. {compared(check)}"
+            f"Último control: hace {how_long(ago(board, check['made']))}. {check['text']['es']}"
         )
     if waiting := board["waiting"]:
         names = ", ".join(f"#{row['order']}" for row in waiting[:LINE])
@@ -117,41 +86,28 @@ def show(board: dict) -> str:
     if board["orders"]:
         lines += ["", "Los últimos pedidos"]
         lines += [
-            f"  #{row['order']}  {state(row['state'], row['sale'])}" for row in board["orders"]
+            f"  #{row['order']}  {state(row['state'], row['sale'])}"
+            for row in board["orders"][:LAST]
         ]
     if board["cases"]:
         lines += ["", f"Para mirar: {len(board['cases'])}"]
     for case in board["cases"]:
         number = case["order"] or f'"{case["product"]}"'
-        if case["product"]:
-            lines.append(f"  {tell_product(case['product'], case['reason'], case['facts'])}")
-        else:
-            lines.append(f"  #{number}  {tell(case['reason'], case['facts'])}")
-        # De un producto, si se arregló el hub se da cuenta solo. Y el otro ya es de una persona.
-        if case["order"] and case["reason"] != "changed_after_closing":
+        lines.append(f"  {f'#{number}  ' if case['order'] else ''}{case['text']['es']}")
+        if case["again"]:
             lines.append(f"       Si ya lo arreglaste:        board.py again {number}")
         lines.append(f'       Si lo resolviste a mano:    board.py close {number} "qué hiciste"')
     if board["recent"]:
         lines += ["", "Lo último"]
-        lines += [f"  {told(row)}" for row in board["recent"]]
+        lines += [f"  {told(row)}" for row in board["recent"][:LAST]]
     return "\n".join(lines)
-
-
-def compared(check: dict) -> str:
-    """Lo que hizo el último control."""
-    said = f"Comparó {many(check['orders'], 'pedido')} y {many(check['products'], 'producto')}"
-    if check["again"]:
-        said += f", volvió a mirar {many(check['again'], 'pedido')}"
-    if check["fixed"]:
-        said += f", corrigió {many(check['fixed'], 'producto')} en la tienda"
-    return f"{said}."
 
 
 def told(row: dict) -> str:
     """Un renglón del historial."""
     moment = datetime.fromisoformat(row["moment"]).astimezone()
     order = f"#{row['order']} " if row["order"] else ""
-    return f"{moment:%d/%m %H:%M:%S}  {order}{tell_event(row['what'], row['facts'])}"
+    return f"{moment:%d/%m %H:%M:%S}  {order}{row['text']['es']}"
 
 
 def watch() -> None:
@@ -213,7 +169,7 @@ def check() -> None:
         return board["last_check"] != before
 
     board, _ = follow(done, last_seen(read_board()))
-    print(compared(board["last_check"]))
+    print(board["last_check"]["text"]["es"])
 
 
 def follow(done: Callable[[dict], bool], last: int) -> tuple[dict, int]:

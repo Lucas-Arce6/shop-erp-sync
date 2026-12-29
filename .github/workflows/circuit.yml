@@ -9,6 +9,7 @@ on:
       - "circuit/**"
       - "hub/**"
       - "odoo_addon/**"
+      - "web/**"
       - "compose.yaml"
       - "Dockerfile"
       - ".dockerignore"

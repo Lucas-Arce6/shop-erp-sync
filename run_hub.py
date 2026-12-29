@@ -75,6 +75,8 @@ def work() -> Never:
     config = Config(
         sweep=float(env.get("SWEEP_SECONDS") or Config.sweep),
         tell_after=float(env.get("TELL_AFTER_SECONDS") or Config.tell_after),
+        lang=env.get("HUB_LANG") or Config.lang,
+        page=env.get("HUB_PUBLIC_URL") or Config.page,
     )
     send = mailbox("mail", 1025, "hub@shop-erp-sync.test", "deposito@shop-erp-sync.test")
     alarm = Alarm(send, config)
@@ -102,7 +104,7 @@ class Alarm:
         since = self._since.isoformat()
         facts = {"since": since, "detail": type(error).__name__}  # el texto puede traer datos
         try:
-            self._send(envelope(f"no_notebook:{since}", "no_notebook", facts, self._config.zone))
+            self._send(envelope(f"no_notebook:{since}", "no_notebook", facts, self._config))
         except Exception as problem:  # noqa: BLE001 (se insiste en la próxima vuelta)
             log.warning("tampoco sale el mail: %s: %.200s", type(problem).__name__, problem)
         else:

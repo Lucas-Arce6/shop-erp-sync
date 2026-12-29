@@ -45,6 +45,28 @@ def test_a_signed_notice_is_written_down(web, notebook):
     assert [tuple(row) for row in saved] == [(42, "order.updated")]  # y nada del cliente
 
 
+@pytest.mark.parametrize(
+    ("lines", "item"),
+    [
+        ([{"sku": "TNT-101"}, {"sku": "SPK-001"}], "TNT-101"),
+        ([{"sku": ""}], None),
+        ([{"sku": None}], None),
+        ([{"sku": 7}], None),
+        ([{"sku": "A\nB" + "x" * 500}], None),
+        ([{}], None),
+        ([], None),
+        (["hola"], None),
+        ("hola", None),
+        (None, None),
+    ],
+)
+def test_the_notice_says_what_was_bought(web, notebook, lines, item):
+    """Para mostrar la ficha con su dibujo mientras espera. Si viene raro, el pedido se anota igual."""
+    assert tell(web, json.dumps({"id": 42, "line_items": lines})) == 200
+    [row] = notebook.board()["waiting"]
+    assert (row["order"], row["item"]) == (42, item)
+
+
 @pytest.mark.parametrize("signature", [None, "", "no", "ñ", seal(NOTICE, "otro"), seal("otro")])
 def test_a_false_notice_leaves_nothing(web, notebook, signature):
     if signature == "ñ":
@@ -130,6 +152,24 @@ def test_a_short_secret_is_not_accepted(notebook):
         create_app(notebook, "corta")
 
 
+@pytest.mark.parametrize(
+    ("typed", "kept"),
+    [
+        ("Le cobré $\u00a012.900", "Le cobré $ 12.900"),
+        ("S00012\tcargado\n a mano ", "S00012 cargado a mano"),
+        ("Listo \U0001f468\u200d\U0001f527", "Listo \U0001f468\U0001f527"),
+    ],
+)
+def test_what_a_person_pastes_is_accepted(web, notebook, typed, kept):
+    """De una planilla o de Odoo vienen espacios raros que no se ven: no es motivo para decir que no."""
+    notebook.product_problems({"TNT-101": ("no_price", {})}, night=False)
+    path = "/api/products/TNT-101/close"
+    assert web.post(path, json={"note": "\u200d\u200d"}).status_code == 422  # no dice nada
+    assert web.post(path, json={"note": typed}).status_code == 200
+    [told] = [row for row in notebook.board()["recent"] if row["what"] == "product_closed"]
+    assert told["facts"]["note"] == kept
+
+
 def test_a_person_closes_a_product(web, notebook):
     notebook.product_problems({"A/B 1": ("no_price", {})}, night=False)
     path = "/api/products/A%2FB%201/close"
@@ -143,3 +183,69 @@ def test_a_person_asks_for_a_check(web, notebook):
     assert not notebook.check_wanted()
     assert web.post("/api/check").status_code == 200
     assert notebook.check_wanted()
+
+
+# --- La página ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def paged(notebook, tmp_path) -> TestClient:
+    """El hub con la página armada al lado, y un secreto justo afuera de su carpeta."""
+    page = tmp_path / "dist"
+    (page / "assets").mkdir(parents=True)
+    (page / "index.html").write_text("<h1>El tablero</h1>", "utf-8")
+    (page / "assets" / "index-abc.js").write_text("1", "utf-8")
+    (page / "icon.svg").write_text("<svg/>", "utf-8")
+    (tmp_path / "secret.txt").write_text(SECRET, "utf-8")
+    app = create_app(notebook, SECRET, page=page)
+    return TestClient(app, base_url="http://127.0.0.1:8090", raise_server_exceptions=False)
+
+
+def test_the_page_loads_only_its_own_files(paged):
+    page = paged.get("/")
+    assert (page.status_code, page.text) == (200, "<h1>El tablero</h1>")
+    rules = page.headers["content-security-policy"]
+    assert "default-src 'none'" in rules and "frame-ancestors 'none'" in rules
+    assert "unsafe" not in rules and "http" not in rules and "*" not in rules
+    assert paged.get("/assets/index-abc.js").text == "1"
+    assert paged.get("/icon.svg").headers["content-type"].startswith("image/svg")
+    # La API sigue con las suyas: ahí hay textos que escribió un cliente.
+    api = paged.get("/api/board").headers["content-security-policy"]
+    assert api == "default-src 'none'; frame-ancestors 'none'"
+
+
+def test_what_never_changes_is_kept_and_the_rest_is_asked_again(paged):
+    """Los archivos llevan en el nombre una huella de lo que tienen adentro."""
+    assert "immutable" in paged.get("/assets/index-abc.js").headers["cache-control"]
+    for path in ("/", "/icon.svg", "/api/board", "/assets/no-esta.js"):
+        assert paged.get(path).headers["cache-control"] == "no-store"
+
+
+def test_without_the_page_the_api_still_works(notebook, tmp_path):
+    app = create_app(notebook, SECRET, page=tmp_path / "no-esta")
+    web = TestClient(app, base_url="http://127.0.0.1:8090")
+    assert web.get("/").status_code == 404
+    assert web.get("/api/board").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/%2e%2e/secret.txt",
+        "/..%2fsecret.txt",
+        "/assets/%2e%2e/%2e%2e/secret.txt",
+        "/assets/..%5c..%5csecret.txt",
+        "/assets/%2e%2e%2f%2e%2e%2fsecret.txt",
+        "/secret.txt",
+        "/run_hub.py",
+        "/assets/",
+        "/assets",
+    ],
+)
+def test_a_file_outside_the_page_is_not_served(paged, path):
+    answer = paged.get(path, follow_redirects=False)
+    assert answer.status_code in (307, 404) and SECRET not in answer.text
+
+
+def test_other_sites_cannot_open_the_page(paged):
+    assert paged.get("/", headers={"Host": "evil.test"}).status_code == 400
