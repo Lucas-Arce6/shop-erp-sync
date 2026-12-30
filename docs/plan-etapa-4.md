@@ -98,7 +98,7 @@ afuera los favorece, y así se dice.
    (tarea 5, `test_a_late_day_is_not_valid`).
 3. **Una corrida cortada deja medio resultado:** no se guarda nada, y se repite entera (tarea 5,
    `test_a_cut_run_leaves_no_result`).
-4. **Un nombre mal puesto borra el circuito de Lucas:** el programa se niega (tarea 5,
+4. **Un nombre mal puesto borra el circuito de todos los días:** el programa se niega (tarea 5,
    `test_only_deletes_exam_circuits`).
 5. **Alguien ajusta algo después de ver el resultado final:** `final` pide que todo esté guardado en git, anota en qué
    versión se corrió y no pisa uno que ya está (tarea 5, `test_the_final_is_taken_once`).
@@ -111,11 +111,11 @@ cancel_at: float | None, ship_at: float | None)`, `CounterSale(at, code, count)`
 "warehouse_off", "notices_off"], at, lasts)`, y `make_day(seed: int, setup: Setup, catalog: list[dict], calm: bool =
 False) -> Day`. Sin reloj ni red.
 
-- [ ] Tests que fallan: `test_same_seed_same_day`; `test_another_seed_another_day`; `test_a_calm_day_sells_the_same`
+- [x] Tests que fallan: `test_same_seed_same_day`; `test_another_seed_another_day`; `test_a_calm_day_sells_the_same`
   (las mismas compras, y ninguna falla); `test_nothing_cancelled_is_shipped`;
   `test_faults_do_not_step_on_each_other` (en 100 semillas, Odoo volvió antes del segundo corte del conector, y los
   avisos se apagan después de los dos).
-- [ ] Implementar, en verde y commit.
+- [x] Implementar, en verde y commit.
 
 ### Tarea 2: contar (`exam/count.py`)
 **Produce:** `Ending(orders: list[Placed], sales: list[Sale], start: dict[str, int], shown: dict[str, int], web:
@@ -123,11 +123,11 @@ Counter[str], counter: Counter[str])`; `count(ending: Ending) -> Count(lost, rep
 tuple[int, ...], stock: tuple[str, ...], oversold: int)`, con los números de cada pedido y no solo la cantidad; y
 `Count.clean -> bool`. Aparte, `look(shop: ShopClient, odoo: OdooClient, start: dict[str, int]) -> Ending`.
 
-- [ ] Tests que fallan: uno por renglón de la tabla, y otro por cada forma de "estado mal";
+- [x] Tests que fallan: uno por renglón de la tabla, y otro por cada forma de "estado mal";
   `test_an_order_counts_once`; `test_a_cancelled_copy_is_not_a_repeat`; `test_cancelled_before_loading_is_fine`;
   `test_a_lost_order_shows_in_the_stock` (Odoo y la tienda coinciden, y los dos están mal);
   `test_oversold_counts_both_ways_of_selling`.
-- [ ] Implementar, en verde y commit.
+- [x] Implementar, en verde y commit.
 
 ### Tarea 3: los dos simples (`exam/simple.py`)
 **Produce:** `load(order: ShopOrder, odoo) -> None`; `copy_back(shop, odoo) -> None`, lo de cada 15 s;
@@ -135,13 +135,13 @@ tuple[int, ...], stock: tuple[str, ...], oversold: int)`, con los números de ca
 whole_job: bool = False) -> FastAPI`, con `POST /shop/notices`. `whole_job` es la variante que repite el trabajo entero.
 La cabecera del archivo dice qué es, y que no representa a ningún producto.
 
-- [ ] Tests que fallan, con la tienda y el Odoo de mentira que ya están: `test_a_purchase_is_loaded_and_confirmed` (con
+- [x] Tests que fallan, con la tienda y el Odoo de mentira que ya están: `test_a_purchase_is_loaded_and_confirmed` (con
   cliente, dirección, renglones, envío y total); `test_two_notices_one_order`; `test_a_half_made_order_is_finished`;
   `test_a_cancelled_order_is_cancelled`; `test_a_failure_answers_500`; `test_a_false_notice_is_refused`;
   `test_the_stock_and_the_shipments_come_back`; `test_direct_does_not_try_again`;
   `test_a_lost_answer_repeats_the_order_when_the_step_is_retried` y
   `test_a_lost_answer_does_not_when_the_whole_job_is`.
-- [ ] Implementar, en verde y commit.
+- [x] Implementar, en verde y commit.
 
 ### Tarea 4: el cable (`exam/wire.py`)
 **Produce:** `Dice(seed: int, setup: Setup)`, que contesta por orden y por tipo, y `create_app(warehouse_url: str,
@@ -153,10 +153,10 @@ connector_url: str, dice: Dice) -> FastAPI`:
 - **`/control`:** `arm` (en el próximo pedido creado, no contestar hasta que maten al conector) y `log` (todo lo que hizo,
   y lo que falló sin querer).
 
-- [ ] Tests que fallan: `test_it_passes_everything_as_is` (cuerpo, firma y código); `test_a_lost_answer_was_saved`;
+- [x] Tests que fallan: `test_it_passes_everything_as_is` (cuerpo, firma y código); `test_a_lost_answer_was_saved`;
   `test_reading_never_loses_an_answer`; `test_the_same_dice_for_everyone`; `test_a_repeated_notice_arrives_twice`;
   `test_a_delayed_notice_arrives_later`; `test_armed_it_waits_for_the_kill`; `test_the_wire_only_fails_on_purpose`.
-- [ ] Implementar, en verde y commit.
+- [x] Implementar, en verde y commit.
 
 ### Tarea 5: correrlo (`run_exam.py`, `exam/compose.yaml`, y cambios chicos en lo que ya está)
 - `exam/compose.yaml` se suma al de siempre: `wire`, que en la red se llama `hub` porque la tienda solo le avisa a ese
@@ -169,36 +169,35 @@ connector_url: str, dice: Dice) -> FastAPI`:
 - Cada corrida guarda un JSON: la cuenta, cuánto tardó, y de cada pedido mal, a qué hora se compró y qué falla había. Las
   prácticas quedan fuera de git; el final, en `exam/results/final.json`.
 
-- [ ] Tests que fallan, sin Docker: `test_only_deletes_exam_circuits`; `test_a_cut_run_leaves_no_result`;
+- [x] Tests que fallan, sin Docker: `test_only_deletes_exam_circuits`; `test_a_cut_run_leaves_no_result`;
   `test_a_late_day_is_not_valid`; `test_the_final_is_taken_once` (con cambios sin guardar, no corre; con un final hecho,
   tampoco); `test_practice_refuses_the_final_seeds`; `test_the_operator_waits_three_minutes`;
   `test_the_run_stops_when_all_is_clean`; `test_every_failure_has_a_column`; los de `start.py` y `run_hub.py`, con lo
   nuevo.
-- [ ] Implementar, en verde. Una corrida corta de verdad (20 compras, 1 minuto) con cada conector. Commit.
+- [x] Implementar, en verde. Una corrida corta de verdad (20 compras, 1 minuto) con cada conector. Commit.
 
 ### Tarea 6: practicar (semillas 1 y 2)
-- [ ] Sin fallas, los tres: cero en los cinco primeros renglones. Si el simple no llega, se arregla el simple.
-- [ ] Con fallas, los tres, y una vez la variante que repite el trabajo entero. Mirar pedido por pedido por qué quedó mal
+- [x] Sin fallas, los tres: cero en los cinco primeros renglones. Si el simple no llega, se arregla el simple.
+- [x] Con fallas, los tres, y una vez la variante que repite el trabajo entero. Mirar pedido por pedido por qué quedó mal
   cada uno: tiene que explicarse por una falla, y no por un error del examen.
-- [ ] Comprobar que el examen nota las cosas: romper a propósito el hub, primero sin la clave que Odoo no deja repetir y
+- [x] Comprobar que el examen nota las cosas: romper a propósito el hub, primero sin la clave que Odoo no deja repetir y
   después sin el repaso. Tiene que aparecer un duplicado y un perdido.
-- [ ] Si una corrida pasa de 15 minutos, o tres juntas se molestan, achicar la cantidad o correr de a una. Es el último
+- [x] Si una corrida pasa de 15 minutos, o tres juntas se molestan, achicar la cantidad o correr de a una. Es el último
   momento para tocar números. Commit.
 
 ### Tarea 7: cerrar y rendir
-- [ ] Guardar en git el examen con las semillas 101, 102 y 103, y pasarle el agente `revisor` **antes** de rendir: un error
+- [x] Guardar en git el examen con las semillas 101, 102 y 103, y pasarle el agente `revisor` **antes** de rendir: un error
   en la cuenta encontrado después obliga a empezar de nuevo.
-- [ ] `run_exam.py final`: una ronda sin fallas y tres con fallas, unos 80 minutos de máquina.
-- [ ] **Freno:** si el hub pierde o duplica aunque sea uno, es un error. Se arregla con su test, el README cuenta que lo
+- [x] `run_exam.py final`: una ronda sin fallas y tres con fallas, unos 80 minutos de máquina.
+- [x] **Freno:** si el hub pierde o duplica aunque sea uno, es un error. Se arregla con su test, el README cuenta que lo
   encontró la prueba, y se rinde de nuevo con las semillas 201, 202 y 203.
-- [ ] Commit con el resultado, sea cual sea.
+- [x] Commit con el resultado, sea cual sea.
 
 ### Tarea 8: cerrar la etapa
-- [ ] README en inglés y resumen en castellano: la tabla, cómo están hechos los simples, qué favorece a cada uno, y qué no
+- [x] README en inglés y resumen en castellano: la tabla, cómo están hechos los simples, qué favorece a cada uno, y qué no
   dice la prueba.
-- [ ] Todos los tests del taller, `ruff` y el agente `revisor` sobre lo que falte; arreglar lo que encuentre.
-- [ ] Borrar los circuitos del examen. Exportar y PR 4 en `shop-erp-sync` (privado). ROADMAP, PROGRESO y push. El merge,
-  con el OK de Lucas.
+- [x] Todos los tests, `ruff` y el agente `revisor` sobre lo que falte; arreglar lo que encuentre.
+- [x] Borrar los circuitos del examen. PR 4 en `shop-erp-sync`. El merge, con el OK de Lucas.
 
 ## Lo que Lucas va a ver al final
 Una tabla con tres renglones, uno por conector, y cuántos pedidos perdió, duplicó o dejó mal cada uno, sumando las tres

@@ -236,8 +236,8 @@ Las diez pruebas de la etapa 1 siguen, con el hub en pausa. Se suman, con el rep
 - [x] README en inglés y resumen en castellano: qué pasa si se cae cada pieza, la tabla de lo probado y lo que falta.
 - [x] `tests.yml` con Postgres; `circuit.yml` con los archivos nuevos. Botones de VS Code: "Sistemas: comprar un pedido",
   "Sistemas: ver el tablero" y "Sistemas: el corte".
-- [x] Todos los tests del taller, `ruff` y revisión del agente `revisor`; arreglar lo que encuentre.
-- [x] Exportar y PR 2 en `shop-erp-sync` (privado). ROADMAP, PROGRESO y push. El merge, con el OK de Lucas.
+- [x] Todos los tests, `ruff` y revisión del agente `revisor`; arreglar lo que encuentre.
+- [x] PR 2 en `shop-erp-sync`. El merge, con el OK de Lucas.
 
 ## Lo que Lucas va a ver al final
 Compra en la tienda y, sin tocar nada, a los 10 segundos el pedido está en Odoo. Aprieta "Sistemas: el corte" y ve cómo se

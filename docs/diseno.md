@@ -94,9 +94,8 @@ Mirado en el código de las versiones que vamos a usar, salvo donde se dice otra
 - Carpeta autocontenida `shop-erp-sync/`, con tests `test_p08_<tema>.py` sin internet, sin Docker y en menos
   de un minuto. Los que usan la tienda y Odoo de verdad se corren a pedido.
 - Lo que ve quien visita el repo, en inglés; la página, en castellano y en inglés con un botón; comentarios y
-  documentos del taller, en castellano.
-- Un PR por etapa en el repo `shop-erp-sync` (privado hasta la última etapa), revisión del agente `revisor` y merge con
-  el OK de Lucas.
+  documentos de trabajo, en castellano.
+- Un PR por etapa en el repo `shop-erp-sync`, revisión del agente `revisor` y merge con el OK de Lucas.
 
 ## Enfoques considerados
 **1. Con qué sistemas** (eligió Lucas)
