@@ -8,6 +8,7 @@ export const ES: Words = {
   locale: "es-AR",
   project: "Conectar la tienda con el depósito",
   other: "English",
+  code: "Código",
   tab: "La tienda y el depósito, de acuerdo",
   shop: {
     name: "Tienda",
@@ -101,7 +102,7 @@ export const ES: Words = {
     end: (orders, loaded, cancelled) =>
       `${orders} compras: ${loaded} en el depósito y ${cancelled} cancelada. Ninguna perdida ni repetida.`,
     foot: (date) =>
-      `Grabación de un corte de verdad, hecho en mi compu el ${date} con WooCommerce y Odoo. La empresa y los clientes son inventados.`,
+      `De Lucas Arce. Grabación de un corte de verdad, hecho en mi compu el ${date} con WooCommerce y Odoo. La empresa y los clientes son inventados.`,
   },
   check: (time) => `Último control, ${time}.`,
   time: { day: ["día", "días"], hour: "h", minute: "min" },

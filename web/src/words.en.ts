@@ -6,6 +6,7 @@ export const EN = {
   locale: "en-GB",
   project: "Keeping a shop and its warehouse in agreement",
   other: "Español",
+  code: "Code",
   tab: "Shop and warehouse in agreement",
   shop: {
     name: "Shop",
@@ -101,7 +102,7 @@ export const EN = {
     end: (orders: number, loaded: number, cancelled: number) =>
       `${orders} purchases: ${loaded} in the warehouse and ${cancelled} cancelled. None lost, none duplicated.`,
     foot: (date: string) =>
-      `Recording of a real outage, made on my computer on ${date} with WooCommerce and Odoo. The company and its customers are made up.`,
+      `By Lucas Arce. Recording of a real outage, made on my computer on ${date} with WooCommerce and Odoo. The company and its customers are made up.`,
   },
   check: (time: string) => `Last check, ${time}.`,
   time: { day: ["day", "days"], hour: "h", minute: "min" },

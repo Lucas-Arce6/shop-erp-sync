@@ -19,6 +19,7 @@ export interface PageProps {
   desk?: Desk; // quién recibe lo que decide la persona
   title?: string | undefined; // en lugar de lo que diría el tablero
   foot?: string; // en lugar del último control
+  code?: string; // dónde está el código, para quien llega por un link
 }
 
 export function Page({ board, lang, choose, silent, still, when, timeline, desk = idle, ...said }: PageProps) {
@@ -32,9 +33,16 @@ export function Page({ board, lang, choose, silent, still, when, timeline, desk 
     <>
       <div className="bar">
         <b>{words.project}</b>
-        <button type="button" className="link" onClick={() => choose(lang === "es" ? "en" : "es")}>
-          {words.other}
-        </button>
+        <span className="links">
+          {said.code && (
+            <a className="link" href={said.code}>
+              {words.code}
+            </a>
+          )}
+          <button type="button" className="link" onClick={() => choose(lang === "es" ? "en" : "es")}>
+            {words.other}
+          </button>
+        </span>
       </div>
       <header className="head">
         <h1 className="num">{title.text}</h1>

@@ -9,6 +9,7 @@ import { at, demo, secondOf } from "./recorded";
 import type { Lang } from "./types";
 import { WORDS, howLong } from "./words";
 
+const CODE = "https://github.com/Lucas-Arce6/shop-erp-sync";
 const EVERY = 100; // milisegundos entre un dibujo y el otro
 
 export function DemoPage({ player, lang, choose }: { player: Player; lang: Lang; choose: (lang: Lang) => void }) {
@@ -44,6 +45,7 @@ export function DemoPage({ player, lang, choose }: { player: Player; lang: Lang;
       title={title}
       desk={{ busy: null, notes: now.notes, said: null, again: player.again, close: player.close }}
       timeline={<Timeline player={player} now={now} lang={lang} />}
+      code={CODE}
       foot={words.foot(
         new Date(recording.began).toLocaleDateString(WORDS[lang].locale, { dateStyle: "long", timeZone: "UTC" }),
       )}

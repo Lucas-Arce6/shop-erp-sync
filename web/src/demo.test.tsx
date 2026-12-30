@@ -82,3 +82,10 @@ test("la línea de tiempo se entiende sin verla", () => {
   expect(page(player(5, true), "en")).toContain('aria-label="Pause"');
   expect(drawn).toContain("Grabación de un corte de verdad");
 });
+
+test("quien llega por un link sabe de quién es y dónde está el código", () => {
+  const drawn = page(player(0), "en");
+  expect(drawn).toContain("By Lucas Arce");
+  expect(drawn).toMatch(/<a class="link" href="https:\/\/github.com\/Lucas-Arce6\/shop-erp-sync">Code<\/a>/);
+  expect(page(player(0))).toContain(">Código</a>");
+});
