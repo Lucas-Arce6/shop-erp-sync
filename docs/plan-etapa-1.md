@@ -211,15 +211,15 @@ compra como un cliente por la API pública y se vuelve a usar en la etapa 4; `cr
 - [x] Correrlo y dejar el resultado en el PR. Commit.
 
 ### Tarea 6: que se pueda mostrar y cerrar la etapa
-- [x] Ocho dibujos propios, uno por rubro (`circuit/shop/pictures/*.png`), hechos con un programa del taller en
+- [x] Ocho dibujos propios, uno por rubro (`circuit/shop/pictures/*.png`), hechos con un programa propio en
   `herramientas/`. `setup.php` los carga una sola vez cada uno. Captura de la tienda.
 - [x] `README.md` en inglés con resumen en castellano: qué hace hoy, cómo prenderlo y qué falta. Dice que la empresa es
   inventada.
 - [x] `.github/workflows/tests.yml` (tests y formato) y `circuit.yml` (`try_circuit.py`, a mano o si un PR toca el circuito).
 - [x] Botones en `.vscode/launch.json`: "Sistemas: prender la tienda y Odoo" y "Sistemas: comprar y cruzar un pedido".
 - [x] Sumar `"p08_sistemas": "shop-erp-sync"` a `REPOS` de `herramientas/exportar.py`, con su test.
-- [x] Todos los tests del taller, `ruff` y revisión del agente `revisor`; arreglar lo que encuentre.
-- [x] Exportar, PR 1 en `shop-erp-sync` y esperar que GitHub dé verde. ROADMAP, PROGRESO y push. El merge, con el OK de Lucas.
+- [x] Todos los tests, `ruff` y revisión del agente `revisor`; arreglar lo que encuentre.
+- [x] PR 1 en `shop-erp-sync` y esperar que GitHub dé verde. El merge, con el OK de Lucas.
 
 ## Lo que Lucas va a ver al final
 La tienda de Cerro Tacuara en el navegador, con sus productos. Compra algo, aprieta un botón en VS Code y el pedido

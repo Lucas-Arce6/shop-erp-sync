@@ -3,7 +3,7 @@
 > **Para agentes:** usar superpowers:executing-plans (ejecución nativa, como en las etapas anteriores) tarea por tarea,
 > con tests primero. Los pasos usan casillas (`- [ ]`) para seguir el avance.
 
-**Estado:** Lucas eligió la maqueta A y aprobó el plan el 29/12. Las seis tareas están hechas; falta el OK de Lucas para mezclar.
+**Estado:** Lucas eligió la maqueta A y aprobó el plan el 29/12. Las seis tareas están hechas, y la etapa se cerró ese día con su OK.
 
 **Objetivo:** ver en una pantalla, en castellano o en inglés, qué pasa con cada compra entre la tienda y el depósito, y
 resolver ahí lo que necesita una persona. La misma página, con un corte real grabado, queda lista para publicar como demo.
@@ -144,8 +144,8 @@ borra; `at(recording, second) -> Board` y `waiting(recording) -> [segundo, cuán
 - [x] `tests.yml` suma los tests de la página y arma las dos versiones. `circuit.yml` se corre también si cambia `web/`.
 - [x] README: la página, una captura y cómo abrir la demo en esta compu. "What is missing" queda con la etapa 6.
 - [x] Todos los tests, `ruff`, y `try_circuit.py` 33 de 33. Revisión del agente `revisor` y sus arreglos.
-- [ ] PR en `shop-erp-sync` y, con el OK de Lucas, merge ahí y en el taller. Actualizar el hub de Lucas sin tocar sus
-  pedidos, `PROGRESO.md` y `ROADMAP.md`.
+- [x] PR en `shop-erp-sync` y, con el OK de Lucas, merge. Actualizar el circuito que ya estaba andando, sin
+  tocar sus pedidos.
 
 ## Lo que se decidió al construirla
 Lo que el plan no decía, o decía distinto:

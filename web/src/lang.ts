@@ -47,5 +47,11 @@ export function useLang(): [Lang, (lang: Lang) => void] {
     address.searchParams.delete("lang");
     history.replaceState(history.state, "", address);
   }, []);
+  // En la demo publicada, el botón del idioma está en la barra del portfolio.
+  useEffect(() => {
+    const fromBar = (event: Event) => choose((event as CustomEvent<Lang>).detail);
+    addEventListener("demo:lang", fromBar);
+    return () => removeEventListener("demo:lang", fromBar);
+  }, [choose]);
   return [lang, choose];
 }

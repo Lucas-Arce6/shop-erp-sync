@@ -3,25 +3,27 @@
 **A company sells online with one program and runs its warehouse with another. This keeps the two in agreement, even
 when one of them is down. Everything runs on one computer, at no cost and with no accounts.**
 
-By **Lucas Arce** · [LinkedIn](https://www.linkedin.com/in/arce-lucas) · [Resumen en español](#resumen-en-español)
+By **Lucas Arce** · [LinkedIn](https://www.linkedin.com/in/arce-lucas) ·
+[Try the page](https://lucas-arce6.github.io/shop-erp-sync/) · [Resumen en español](#resumen-en-español)
 
-> **Work in progress: stage 5 of 6.** Every order of the shop reaches the warehouse by itself, once, and the stock,
-> the prices and the shipments come back. After an outage it catches up alone, and a page shows it all as it
-> happens. In [the exam](#the-exam), three days of sales with the same failures for everyone, it lost none of 594
-> orders. Two simple connectors lost 411 and 301. [What is missing](#what-is-missing) is at the end.
+- **Three days of sales full of failures: 594 orders, none lost and none loaded twice.** Two simple connectors, with the
+  same failures, lost 411 and 301. That was [the exam](#the-exam), and its rules were written before.
+- **It was not perfect.** On one of the three days a product ended up showing one unit less than there was. On the other
+  two, catching up took more than six minutes. And five units were sold that were not there.
+- **An outage needs nobody.** With the warehouse program off, the shop keeps selling and each purchase waits, written down.
+  When it comes back they go in by themselves, in order, once each.
+- **Tested against the real programs.** [33 checks](#what-was-tested-for-real) buy in a real WooCommerce, turn a real Odoo
+  off, kill the connector halfway, and look at what is left on each side.
 
-![The page in the middle of an outage: the shop on the left, the warehouse dark and down on the right, and between them the purchases that wait, each with its picture and number. Below, a timeline of the recording](docs/media/page.png)
+![Someone buys a backpack in the shop, and seconds later the order is in Odoo with the same customer and total. Odoo goes down, seven more people buy, and their purchases wait in the middle of the page. Odoo comes back and they go in, in order. At the end Odoo lists eight orders, the same eight that the shop has](docs/media/circuit.gif)
 
-*Odoo is off and people keep buying. Each picture in the middle is a purchase that waits, written down.
-[How to see it move](#watch-it).*
+*The real shop, the connector's page and the real Odoo, without the waits. Cerro Tacuara is a made-up company, and so are
+its 60 products and 30 customers.*
 
-![The shop, with a backpack, a folding chair and a folding knife in the first row, and a green notice saying that it is a demo of a made-up company](docs/media/shop.png)
-
-*The shop. Cerro Tacuara is a made-up company, and so are its 60 products and 30 customers.*
-
-![The same order in Odoo: the number it has in the shop, the customer, three lines with the tax inside the price, the total, and a delivery waiting](docs/media/odoo.png)
-
-*An order from the shop, seconds later, in the warehouse program.*
+**[▶ Try the page in your browser](https://lucas-arce6.github.io/shop-erp-sync/)**: a three-minute outage with eighteen
+purchases and a timeline to go back and forth, in English or
+[in Spanish](https://lucas-arce6.github.io/shop-erp-sync/?lang=es). It is a recording, so nothing is bought and there is
+no server to wait for.
 
 Python, FastAPI, SQLAlchemy and httpx · React, TypeScript and Vite · WooCommerce (webhooks, REST and Store APIs) ·
 Odoo 20 Community (JSON-2 API) · PostgreSQL and MariaDB · Docker Compose · GitHub Actions.
@@ -40,6 +42,8 @@ flowchart LR
     work -->|stock, prices, completed orders| shop
     work -->|does not add up: an email| person([A person])
 ```
+
+This project is the part in the middle, and from here on it is called the hub: a receiver, a notebook and a worker.
 
 The shop's notice says which order changed. The receiver checks its signature, writes the number down and answers. It
 also keeps the code of the first product, only to draw it on the page. The worker takes it from there, always with the
@@ -114,19 +118,23 @@ The hub has a page, in English and Spanish, that asks it how things are every tw
 goes from the shop to the warehouse. The headline says the most important thing in one sentence, and red means one thing
 only: a person is needed.
 
+![The page in the middle of an outage: the shop on the left, the warehouse dark and down on the right, and between them the purchases that wait, each with its picture and number. Below, a timeline of the recording](docs/media/page.png)
+
+*The demo, in the middle of the outage. Each picture between the two is a purchase that waits.*
+
 - **What needs a person** has a card with two buttons. "Try again" sends the order back to the queue, for example after
   adding the missing product in Odoo. "I solved it by hand" asks how, writes it in the history, and leaves the order alone.
 - **If the hub itself stops answering**, the page says so and for how long, keeps the last thing it knew, and lets you press
   nothing. A page that kept saying "all good" would be worse than none.
 - **What a customer writes is shown as text, never run.** The page loads only its own files and talks only to the hub.
 
-**The demo is the same page playing a recording**, with no server behind. [`record_demo.py`](record_demo.py) builds a shop,
+**[The demo](https://lucas-arce6.github.io/shop-erp-sync/) is the same page playing a recording**, with no server behind. [`record_demo.py`](record_demo.py) builds a shop,
 an Odoo and a hub of its own, buys, turns Odoo off for three minutes while fourteen more people buy, turns it on, and saves
 what the hub answered each time something changed. Then it compares the shop with Odoo, the way
 [the exam](#the-exam) does. If a single order were lost or repeated, it would not save the recording. A timeline lets you
 go back and forth.
 
-To open it you need Node 26, and nothing else has to be running:
+To open it on your computer you need Node 26, and nothing else has to be running:
 
 ```bash
 cd web
@@ -151,7 +159,8 @@ left on each side. All 33 pass. In these ten something happens in the warehouse,
 | With no notice at all: a second order is typed in by hand, another is deleted for good, and a product exists only in Odoo | The check of the night finds those three, and nothing else |
 | Odoo is off for a while, and then three orders ask for a product that it does not know | Two emails for the outage and one for the three orders |
 
-In these thirteen the way is from the shop to the warehouse, and the hub works alone:
+<details>
+<summary>Thirteen more, from the shop to the warehouse, with the hub working alone</summary>
 
 | What happens | What is left |
 |---|---|
@@ -169,7 +178,10 @@ In these thirteen the way is from the shop to the warehouse, and the hub works a
 | An order goes to the trash, and comes back | A person is told, and the warning closes by itself |
 | Somebody sends a false notice | It is refused, and nothing is written down |
 
-In the other ten the hub is paused and each order is carried by hand, to look closely at that step:
+</details>
+
+<details>
+<summary>The other ten: the hub is paused and each order is carried by hand, to look closely at that step</summary>
 
 | What happens | What is left |
 |---|---|
@@ -183,6 +195,8 @@ In the other ten the hub is paused and each order is carried by hand, to look cl
 | Odoo is off | The hub says so. Odoo comes back, and the same order goes in |
 | `start.py` runs again after some sales | No product is repeated, and the stock does not go back to the first number |
 | The hub's key tries to change a price or the stock | Odoo refuses. The factory password for `admin` does not work either |
+
+</details>
 
 To check that the tests notice, five things were broken on purpose, one at a time:
 
@@ -233,8 +247,9 @@ they have seven more minutes to catch up. Then the shop and Odoo are compared co
 minutes and 26 seconds, after the last purchase. It only heard of the orders bought without notices in its next round of the
 shop, and their shipments came after that.
 
-**On a day without failures the three are equal**: 200 orders each, all of them right, and in agreement nine seconds after
-the last purchase. The simple ones are not badly made. What they cannot do is recover. The orders are not exactly 200 per
+**On a day without failures the three do the same**: 200 orders each, all of them right, and in agreement nine seconds
+after the last purchase. The simple ones are not badly made, and that day each sold only one unit that was not there. What
+they cannot do is recover. The orders are not exactly 200 per
 day because some buyers found everything sold out and left.
 
 ### Why the simple ones lose orders
@@ -371,9 +386,7 @@ python run_exam.py practice --seed 1              # a whole day with the three: 
 - **On Windows, `localhost` cost two seconds per connection.** It tries IPv6 first, and Docker does not answer there. One
   order took 28 seconds; through `127.0.0.1` it takes 2.
 
-## What is missing
-
-The last stage is publishing it, with the demo online.
+## What it does not do
 
 An order changed in the shop after it was loaded goes to a person: the hub does not edit it in Odoo. If only the
 customer's note or email changes after loading, nobody is told. The billing address is left out when it is not the
@@ -393,7 +406,7 @@ It is not a product: it has no users or passwords of its own, and it moves no mo
 [MIT](LICENSE). Not affiliated with any of them. Built with [Claude Code](https://claude.com/claude-code): I direct,
 review the results and decide; Claude writes the code. The [design](docs/diseno.md) and the
 plans of [stage 1](docs/plan-etapa-1.md), [stage 2](docs/plan-etapa-2.md), [stage 3](docs/plan-etapa-3.md),
-[stage 4](docs/plan-etapa-4.md) and [stage 5](docs/plan-etapa-5.md) are in Spanish.
+[stage 4](docs/plan-etapa-4.md), [stage 5](docs/plan-etapa-5.md) and [stage 6](docs/plan-etapa-6.md) are in Spanish.
 
 ## Resumen en español
 
@@ -401,15 +414,18 @@ Una empresa vende por internet con un programa (WooCommerce) y maneja el depósi
 mantiene de acuerdo, aunque uno se caiga. Corre todo en una sola compu, con programas libres, sin pagar y sin cuentas.
 La empresa, Cerro Tacuara, es inventada.
 
-- **Hoy (etapa 5 de 6):** cada compra llega sola al depósito en segundos, con el cliente, la dirección y el stock
-  reservado. Si se cancela en la tienda, se cancela en Odoo. Y a la vuelta, en menos de 30 segundos la tienda muestra el
-  stock y el precio de Odoo, y da por completado lo que se despachó.
+**[▶ Probá la página](https://lucas-arce6.github.io/shop-erp-sync/?lang=es)**: un corte de tres minutos, grabado, con
+una línea de tiempo para ir y volver.
+
+- **Qué hace:** cada compra llega sola al depósito en segundos, con el cliente, la dirección y el stock reservado. Si se
+  cancela en la tienda, se cancela en Odoo. Y a la vuelta, en menos de 30 segundos la tienda muestra el stock y el precio
+  de Odoo, y da por completado lo que se despachó.
 - **Quién manda:** la tienda dice qué se vendió, y el depósito, todo lo demás. A la tienda se le manda la diferencia
   ("uno menos") y nunca el número, porque si alguien compra justo en el medio, el número pisaría esa venta.
 - **De noche se compara todo:** los pedidos de los últimos 30 días y todos los productos. Lo que no coincide se revisa.
 - **Los mails son pocos:** un corte de más de cinco minutos y su vuelta, lo que necesita una persona, la clave de Odoo por
   vencer y el resultado de cada noche. Llegan a una casilla de prueba, en la misma compu.
-- **Si se corta algo, no se pierde nada:** el hub anota cada aviso en un cuaderno en PostgreSQL antes de contestar. Con
+- **Si se corta algo, no se pierde nada:** el programa del medio, el hub, anota cada aviso en un cuaderno en PostgreSQL antes de contestar. Con
   Odoo apagado los pedidos esperan, y al volver entran solos, en orden. Si el que se apagó fue el hub, le pregunta a la
   tienda qué cambió mientras no estaba.
 - **Por qué no se duplica:** mirar antes de crear no alcanza, porque dos programas pueden mirar al mismo tiempo. La base
@@ -427,6 +443,5 @@ La empresa, Cerro Tacuara, es inventada.
 - **Lo que el examen no dice:** cuántos pedidos perdería una empresa. Son las fallas de meses metidas en ocho minutos. Y los
   conectores simples se escribieron para esta prueba: no son un producto de nadie.
 - **Se ve en una página**, en castellano y en inglés: cada compra es una ficha que pasa de la tienda al depósito, y lo rojo
-  es solo lo que necesita una persona. La demo es la misma página con la grabación de un corte de verdad, y se abre sin
-  prender nada más.
-- **Lo que falta:** publicarlo, con la demo online.
+  es solo lo que necesita una persona. La demo es la misma página con la grabación de un corte de verdad: no hay ningún
+  servidor atrás.

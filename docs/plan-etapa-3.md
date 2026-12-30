@@ -67,7 +67,7 @@ servicio, Mailpit v1.35.1 (la casilla de prueba, 8 MB de memoria), que ya está 
 
 ## Restricciones globales
 - Las de las etapas 1 y 2. Todo atiende en `127.0.0.1`; Mailpit, en el 8025. US$ 0 y sin cuentas.
-- **El circuito de Lucas se actualiza con `start.py`, sin perder pedidos.** Su cuaderno ya tiene tablas: las columnas
+- **El circuito que ya está andando se actualiza con `start.py`, sin perder pedidos.** Su cuaderno ya tiene tablas: las columnas
   nuevas se agregan con `ADD COLUMN IF NOT EXISTS`, sin tocar lo que hay.
 - Solo productos simples, uno por código. Las variantes (talle, color) no están en el catálogo: se dice en el README.
 - Los tests rápidos, sin internet ni Docker y en menos de un minuto.
@@ -85,12 +85,6 @@ servicio, Mailpit v1.35.1 (la casilla de prueba, 8 MB de memoria), que ya está 
    `test_board_says_when_the_stock_is_not_moving`).
 
 ## Tareas
-
-### Tarea 0: los tests de todo el taller juntos (hecha el 28/12, ofrecida al cerrar la etapa 2)
-Varios proyectos tienen archivos que se llaman igual (`serve.py`, `get_data.py`, `autos/`), y Python le daba a uno el
-del otro. El `conftest.py` de la raíz guarda lo de cada proyecto aparte. No cambia ningún repo público.
-- [x] `herramientas/tests/test_h_tests_juntos.py`: dos proyectos de juguete con los mismos nombres. Falla sin el
-  arreglo.
 
 ### Tarea 1: el cuaderno aprende productos (`hub/notebook.py`)
 **Tablas:** `cases` suma `product` (texto) y `told` (cuándo se avisó), y `order_id` pasa a ser opcional: un caso es de
@@ -243,8 +237,8 @@ Las 22 de antes siguen. Se suman:
 - [x] A mano, en el navegador: despachar y cambiar un precio en Odoo, y mirar la tienda y la casilla.
 - [x] README en inglés y resumen en castellano: quién manda en cada dato, por qué se manda la diferencia, lo probado y
   lo que falta.
-- [x] Todos los tests del taller juntos, `ruff` y revisión del agente `revisor`; arreglar lo que encuentre.
-- [x] Exportar y PR 3 en `shop-erp-sync` (privado). ROADMAP, PROGRESO y push. El merge, con el OK de Lucas.
+- [x] Todos los tests, `ruff` y revisión del agente `revisor`; arreglar lo que encuentre.
+- [x] PR 3 en `shop-erp-sync`. El merge, con el OK de Lucas.
 
 ## Lo que Lucas va a ver al final
 Aprieta "Validar" en un despacho de Odoo y, antes de 30 segundos, el pedido figura completado en la tienda. Cambia un
