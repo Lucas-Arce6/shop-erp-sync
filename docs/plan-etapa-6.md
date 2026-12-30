@@ -49,6 +49,6 @@ aparte que después se borra.
 - [x] Revisión del agente `revisor`, arreglos y todos los tests. PR `etapa-6` en `shop-erp-sync`.
 
 ### Tarea 5: publicar, con el OK de Lucas
-- [ ] Merge, repo público, y alertas y bloqueo de claves. Borrar las ramas mergeadas.
-- [ ] Prender Pages y correr `page` a mano: hacer público el repo no lo dispara. Probar la demo desde afuera.
-- [ ] Sumarlo al portfolio, con su video en los dos idiomas.
+- [x] Merge, repo público, y alertas y bloqueo de claves. Borrar las ramas mergeadas.
+- [x] Prender Pages y correr `page` a mano: hacer público el repo no lo dispara. Probar la demo desde afuera.
+- [x] Sumarlo al portfolio, con su video en los dos idiomas.
